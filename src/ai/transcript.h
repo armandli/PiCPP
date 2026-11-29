@@ -16,8 +16,7 @@
 // patch sections by name and add / remove tools.  Replaying every system message
 // in order gives the current prompt and tools.
 //
-// TODO(M3): every function below is a stub (see transcript.cpp); the contracts
-// here are what test/ai/transcript_test.cpp checks.
+// The contracts below are what test/ai/transcript_test.cpp checks.
 
 namespace pi::ai {
 

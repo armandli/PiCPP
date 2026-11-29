@@ -10,8 +10,7 @@ Each milestone:
 - ends with a **demo** you can run against local Ollama,
 - lists **what you'll notice is missing**, which is what the next milestone fixes.
 
-Check items off as you go. `M0` through `M2` are done. M3 is done except two items added for Pi v1.5.0's type
-changes; their stubs are marked `TODO(M3)` in the code.
+Check items off as you go. `M0` through `M3` are done.
 
 **Definition of done:** PiCPP reproduces everything `@earendil-works/pi-coding-agent@1.5.0` ships, except what
 §0.3 lists as *Not ported*, and the M19 parity suite shows it. M0–M15 port the core agent, M16–M17 port the
@@ -253,7 +252,7 @@ You'll see the JSON chunk format the next milestone has to parse.
 
 ---
 
-## M3 — AI layer (text only) + print mode
+## M3 — AI layer (text only) + print mode ✅
 
 **Goal:** `pi -p "question"` streams a real answer from Ollama, built on the same abstractions as Pi.
 
@@ -296,15 +295,15 @@ You'll see the JSON chunk format the next milestone has to parse.
 - [x] `modes/print_mode`: build `Context`, stream, print text deltas as they arrive, print usage at the end
 - [x] Replace the M0 banner in `main.cpp` with mode dispatch
 
-### Pi v1.5.0 follow-ups (stubs and failing tests marked `TODO(M3)`)
-- [ ] `StopReason` has 7 values in Pi v1.5.0 (`pi:ai/src/types.ts`):
+### Pi v1.5.0 follow-ups
+- [x] `StopReason` has 7 values in Pi v1.5.0 (`pi:ai/src/types.ts`):
   - `pending`: `StreamBuilder` stamps it on the partial message at construction, so
     `StreamBuilder::message()` reports `pending` until the terminal event sets the real reason.
     `finish(pending)` is an error, as in Pi, where a stream that ends still `pending` fails
   - `deferred`: only produced by `streamDeferred` polling, which belongs to the unported `durable` path. Parse
     and encode it, and never produce it; `finish(deferred)` is an error too
   - `to_string` / `parse_stop_reason` / decode error text cover both
-- [ ] `ai/transcript`: in Pi v1.5.0 the prompt and tools live **in the transcript**
+- [x] `ai/transcript`: in Pi v1.5.0 the prompt and tools live **in the transcript**
   (`pi:ai/src/utils/transcript.ts`):
   - `SystemMessage{content, sections, tools_added, tools_removed, timestamp}` is a `Message` alternative,
     with JSON `{"role":"system",...}`
@@ -316,7 +315,7 @@ You'll see the JSON chunk format the next milestone has to parse.
     `collapse_system_messages`: one leading system message holding the replayed state, later ones dropped.
     `resolve_transcript` picks between the two
   - `convert_messages` reads the system prompt from the resolved transcript instead of `Context::system_prompt`
-- [ ] Tests: `test/ai/transcript_test.cpp`; `StopReason` and `SystemMessage` cases in `types_test.cpp`; `pending`
+- [x] Tests: `test/ai/transcript_test.cpp`; `StopReason` and `SystemMessage` cases in `types_test.cpp`; `pending`
       cases in `stream_builder_test.cpp`; transcript cases in `openai_completions_test.cpp`
 
 **Read:** `pi:ai/src/api/openai-completions.ts` (`buildParams`, `convertMessages`, the stream loop, `mapStopReason`),

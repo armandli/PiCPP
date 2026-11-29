@@ -92,8 +92,6 @@ enum class StopReason : uint8_t {
   toolUse,  // wants tool results (M5)
   error,    // provider / transport failure
   aborted,  // cancelled through the CancelToken
-  // TODO(M3): Pi v1.5.0 added these two.  Wire them through to_string,
-  // parse_stop_reason, the decode error text and StreamBuilder (see their TODOs).
   pending,  // partial message: the real reason isn't known yet
   deferred, // Pi's streamDeferred polling only (durable, not ported): decode, never produce
 };
@@ -170,9 +168,6 @@ using SystemSections = vec<s::pair<str, opt<str>>>;
 //
 // {"role":"system","content":"...","sections":{"rules":"<rules>..</rules>"},
 //  "toolsAdded":[...],"toolsRemoved":[{"name":"read"}],"timestamp":<ms>}
-// TODO(M3): encode() writes content as a string and omits sections /
-// toolsAdded / toolsRemoved when empty.  decode accepts content as a string or
-// an array of text blocks (joined with "\n", like Pi's contentText).
 struct SystemMessage {
   str                content;
   SystemSections     sections;
@@ -200,7 +195,6 @@ struct OpenAiCompat {
   // Pi: compat.supportsMidConvoSystemMessages.  When false (Ollama, and the
   // default until the M15 catalog says otherwise) resolve_transcript collapses
   // every system message into the leading one.
-  // TODO(M3): encode / decode as "supportsMidConvoSystemMessages".
   bool supports_mid_convo_system_messages = false;
 
   bool operator==(const OpenAiCompat&) const = default;
@@ -226,8 +220,8 @@ struct Model {
 //
 // In Pi v1.5.0 this is the public shorthand only: system_prompt and tools are
 // folded into a leading SystemMessage by normalize_context (ai/transcript.h)
-// before a provider sees them.  TODO(M3): providers build requests from the
-// resolved transcript, not from these two fields (see convert_messages).
+// before a provider sees them.  Providers build requests from the resolved
+// transcript, not from these two fields (see convert_messages).
 struct Context {
   str          system_prompt;
   vec<Message> messages;

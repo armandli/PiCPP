@@ -54,23 +54,25 @@ s::expected<vec<Model>, str> list_models(
 
 json::Value convert_messages(const Model& model, const Context& context) {
   json::Array array;
+  TranscriptContext tcontext = normalize_context(context);
+  TranscriptContext ntcontext = resolve_transcript(tcontext, model.compat.supports_mid_convo_system_messages);
 
-  // TODO(M3): replace this block with resolve_transcript(normalize_context(context), ...)
-  // and loop over the transcript instead of context.messages (see header).
-  if (not context.system_prompt.empty()){
-    if (model.compat.supports_developer_role and model.reasoning)
-      array.push_back(json::Value(json::Object{{
-          s::pair<str,json::Value>{"role", "developer"},
-          s::pair<str,json::Value>{"content", context.system_prompt},
-      }}));
-    else
-      array.push_back(json::Value(json::Object{{
-          s::pair<str,json::Value>{"role", "system"},
-          s::pair<str,json::Value>{"content", context.system_prompt},
-      }}));
-  }
-  for (const Message& msg : context.messages){
+  for (size_t i = 0; i < ntcontext.messages.size(); ++i){
     s::visit(util::Overloaded {
+      [&array, &model, &i](const SystemMessage& m){
+        str msg = i == 0 ? system_message_text(m) : render_system_message_update(m);
+        if (msg.empty()) return;
+        if (model.compat.supports_developer_role and model.reasoning)
+          array.push_back(json::Value(json::Object{{
+            s::pair<str,json::Value>{"role", "developer"},
+            s::pair<str,json::Value>{"content", msg},
+          }}));
+        else
+          array.push_back(json::Value(json::Object{{
+            s::pair<str,json::Value>{"role", "system"},
+            s::pair<str,json::Value>{"content", msg},
+          }}));
+      },
       [&array](const UserMessage& m){
         json::Object obj;
         obj.set("role", json::Value("user"));
@@ -119,12 +121,7 @@ json::Value convert_messages(const Model& model, const Context& context) {
         array.push_back(json::Value(obj));
       },
       [&array](const ToolResultMessage&){/*TODO*/(void)array;},
-      [&array](const SystemMessage&){
-        // TODO(M3): system_message_text() at index 0, render_system_message_update()
-        // later; role "developer" or "system" as for the system prompt above.
-        (void)array;
-      },
-    }, msg);
+    }, ntcontext.messages[i]);
   }
   return json::Value(array);
 }

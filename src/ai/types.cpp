@@ -13,26 +13,26 @@ int64_t now_ms() {
 
 strv to_string(StopReason reason) {
   switch (reason){
-  break; case StopReason::stop:    return "stop";
-  break; case StopReason::length:  return "length";
-  break; case StopReason::toolUse: return "toolUse";
-  break; case StopReason::error:   return "error";
-  break; case StopReason::aborted: return "aborted";
-  // TODO(M3): return "pending" / "deferred".
-  break; case StopReason::pending:  return "";
-  break; case StopReason::deferred: return "";
+  break; case StopReason::stop:     return "stop";
+  break; case StopReason::length:   return "length";
+  break; case StopReason::toolUse:  return "toolUse";
+  break; case StopReason::error:    return "error";
+  break; case StopReason::aborted:  return "aborted";
+  break; case StopReason::pending:  return "pending";
+  break; case StopReason::deferred: return "deferred";
   }
   assert(false and "invalid StopReason");
   return "";
 }
 
 opt<StopReason> parse_stop_reason(strv text) {
-  if (text == "stop")    return StopReason::stop;
-  if (text == "length")  return StopReason::length;
-  if (text == "toolUse") return StopReason::toolUse;
-  if (text == "error")   return StopReason::error;
-  if (text == "aborted") return StopReason::aborted;
-  // TODO(M3): "pending" and "deferred".
+  if (text == "stop")     return StopReason::stop;
+  if (text == "length")   return StopReason::length;
+  if (text == "toolUse")  return StopReason::toolUse;
+  if (text == "error")    return StopReason::error;
+  if (text == "aborted")  return StopReason::aborted;
+  if (text == "pending")  return StopReason::pending;
+  if (text == "deferred") return StopReason::deferred;
   return s::nullopt;
 }
 
@@ -175,13 +175,32 @@ json::Value encode(const Message& message) {
       return json::Value(s::move(mobj));
     },
     [](const SystemMessage& m) -> json::Value {
-      // TODO(M3): see SystemMessage in types.h.  Keys in declaration order:
-      // role, content (string), sections (object; null for nullopt; omitted
-      // when empty), toolsAdded (encode(Tool) each; omitted when empty),
-      // toolsRemoved ([{"name":...}]; omitted when empty), timestamp.
-      (void)m;
       json::Object mobj;
       mobj.set("role", json::Value("system"));
+      mobj.set("content", json::Value(m.content));
+      // A null section removes it from the replayed prompt, so nulls are kept.
+      if (not m.sections.empty()){
+        json::Object sobj;
+        for (const auto& [k, v] : m.sections)
+          sobj.set(k, v.has_value() ? json::Value(*v) : json::Value());
+        mobj.set("sections", json::Value(s::move(sobj)));
+      }
+      if (not m.tools_added.empty()){
+        json::Array tas;
+        for (const Tool& t : m.tools_added)
+          tas.push_back(encode(t));
+        mobj.set("toolsAdded", json::Value(s::move(tas)));
+      }
+      if (not m.tools_removed.empty()){
+        json::Array trs;
+        for (const ToolReference& t : m.tools_removed){
+          json::Object tr;
+          tr.set("name", json::Value(t.name));
+          trs.push_back(json::Value(s::move(tr)));
+        }
+        mobj.set("toolsRemoved", json::Value(s::move(trs)));
+      }
+      mobj.set("timestamp", json::Value(m.timestamp));
       return json::Value(s::move(mobj));
     },
   }, message);
@@ -203,7 +222,7 @@ json::Value encode(const Model& model) {
   compat_obj.set("supportsReasoningEffort", json::Value(model.compat.supports_reasoning_effort));
   compat_obj.set("supportsUsageInStreaming", json::Value(model.compat.supports_usage_in_streaming));
   compat_obj.set("maxTokensField", json::Value(model.compat.max_tokens_field));
-  // TODO(M3): "supportsMidConvoSystemMessages" after maxTokensField (update the Encode.Model test).
+  compat_obj.set("supportsMidConvoSystemMessages", json::Value(model.compat.supports_mid_convo_system_messages));
   mobj.set("compat", json::Value(s::move(compat_obj)));
 
   return json::Value(s::move(mobj));
@@ -342,9 +361,8 @@ Fail read_stop_reason(StopReason& out, const json::Object& obj, strv path) {
   if (v == nullptr) return s::nullopt;
   if (auto e = read_string(text, obj, "stopReason", path)) return e;
   opt<StopReason> reason = parse_stop_reason(text);
-  // TODO(M3): list pending and deferred in the expected values.
   if (not reason.has_value())
-    return s::format("{}: unknown stop reason \"{}\" (expected stop, length, toolUse, error or aborted)",
+    return s::format("{}: unknown stop reason \"{}\" (expected stop, length, toolUse, error, aborted, pending or deferred)",
                      join(path, "stopReason"), text);
   out = *reason;
   return s::nullopt;
@@ -364,6 +382,50 @@ Fail read_array(vec<T>& out, const json::Object& obj, strv key, strv path,
     auto item = decode(items[i], s::format("{}[{}]", field, i));
     if (not item.has_value()) return item.error();
     out.emplace_back(s::move(*item));
+  }
+  return s::nullopt;
+}
+
+// SystemMessage content: a string, or an array of text blocks joined with "\n"
+// (Pi: contentText).
+Fail read_system_content(str& out, const json::Object& obj, strv path) {
+  const json::Value* v = obj.find("content");
+  str cpath = join(path, "content");
+  if (v == nullptr) return missing(cpath, "string");
+  if (v->is_string()){
+    out = str(*v->as_string());
+    return s::nullopt;
+  }
+  if (not v->is_array()) return wrong_type(cpath, "string or array", *v);
+  const json::Array& blocks = *v->as_array();
+  str text;
+  for (size_t i = 0; i < blocks.size(); ++i){
+    str bpath = s::format("{}[{}]", cpath, i);
+    if (not blocks[i].is_object()) return wrong_type(bpath, "object", blocks[i]);
+    const json::Object& bobj = *blocks[i].as_object();
+    str type;
+    if (auto e = read_string(type, bobj, "type", bpath, true)) return e;
+    if (type != "text")
+      return s::format("{}: unknown content type \"{}\" (expected text)", join(bpath, "type"), type);
+    str block;
+    if (auto e = read_string(block, bobj, "text", bpath, true)) return e;
+    if (i > 0) text += "\n";
+    text += block;
+  }
+  out = s::move(text);
+  return s::nullopt;
+}
+
+// SystemMessage sections: an object of string-or-null values, in order.
+Fail read_sections(SystemSections& out, const json::Object& obj, strv path) {
+  const json::Value* v = obj.find("sections");
+  if (v == nullptr) return s::nullopt;
+  str spath = join(path, "sections");
+  if (not v->is_object()) return wrong_type(spath, "object", *v);
+  for (const auto& [k, sv] : v->as_object()->entries){
+    if (sv.is_null())        out.emplace_back(k, s::nullopt);
+    else if (sv.is_string()) out.emplace_back(k, str(*sv.as_string()));
+    else                     return wrong_type(join(spath, k), "string or null", sv);
   }
   return s::nullopt;
 }
@@ -442,6 +504,26 @@ s::expected<AssistantContent, DecodeError> assistant_content_at(const json::Valu
                                  join(path, "type"), type));
 }
 
+s::expected<Tool, DecodeError> tool_at(const json::Value& value, strv path) {
+  if (not value.is_object()) return s::unexpected(wrong_type(path, "object", value));
+  const json::Object& obj = *value.as_object();
+
+  Tool t;
+  if (auto e = read_string(t.name, obj, "name", path, true))         return s::unexpected(*e);
+  if (auto e = read_string(t.description, obj, "description", path)) return s::unexpected(*e);
+  if (const json::Value* params = obj.find("parameters")) t.parameters = *params;
+  return t;
+}
+
+s::expected<ToolReference, DecodeError> toolref_at(const json::Value& value, strv path){
+  if (not value.is_object()) return s::unexpected(wrong_type(path, "object", value));
+  const json::Object& obj = *value.as_object();
+
+  ToolReference tr;
+  if (auto e = read_string(tr.name, obj, "name", path, true)) return s::unexpected(*e);
+  return tr;
+}
+
 // Like read_array, but Pi also allows "content" to be a plain string.
 Fail read_user_content(vec<UserContent>& out, const json::Object& obj, strv path) {
   const json::Value* v = obj.find("content");
@@ -493,16 +575,15 @@ s::expected<Message, DecodeError> message_at(const json::Value& value, strv path
     return m;
   }
   if (role == "system"){
-    // TODO(M3): decode SystemMessage (shape in types.h).
-    //  - content: string, or an array of {"type":"text"} blocks joined with "\n"
-    //  - sections: object of string | null (null → nullopt), order kept
-    //  - toolsAdded: read_array with tool_at (defined below: forward-declare it)
-    //  - toolsRemoved: array of {"name": string (required)}
-    //  - timestamp
-    // Then add "system" to the unknown-role message below.
-    return s::unexpected(s::format("{}: system messages are not implemented yet", path));
+    SystemMessage m;
+    if (auto e = read_system_content(m.content, obj, path))           return s::unexpected(*e);
+    if (auto e = read_sections(m.sections, obj, path))                return s::unexpected(*e);
+    if (auto e = read_array(m.tools_added, obj, "toolsAdded", path, tool_at))        return s::unexpected(*e);
+    if (auto e = read_array(m.tools_removed, obj, "toolsRemoved", path, toolref_at)) return s::unexpected(*e);
+    if (auto e = read_int(m.timestamp, obj, "timestamp", path))                      return s::unexpected(*e);
+    return m;
   }
-  return s::unexpected(s::format("{}: unknown role \"{}\" (expected user, assistant or toolResult)", path, role));
+  return s::unexpected(s::format("{}: unknown role \"{}\" (expected user, assistant, toolResult or system)", path, role));
 }
 
 s::expected<Model, DecodeError> model_at(const json::Value& value, strv path) {
@@ -528,20 +609,9 @@ s::expected<Model, DecodeError> model_at(const json::Value& value, strv path) {
     if (auto e = read_bool(c.supports_reasoning_effort, *compat, "supportsReasoningEffort", cpath))     return s::unexpected(*e);
     if (auto e = read_bool(c.supports_usage_in_streaming, *compat, "supportsUsageInStreaming", cpath))  return s::unexpected(*e);
     if (auto e = read_string(c.max_tokens_field, *compat, "maxTokensField", cpath))                     return s::unexpected(*e);
-    // TODO(M3): read_bool "supportsMidConvoSystemMessages" into supports_mid_convo_system_messages.
+    if (auto e = read_bool(c.supports_mid_convo_system_messages, *compat, "supportsMidConvoSystemMessages", cpath)) return s::unexpected(*e);
   }
   return m;
-}
-
-s::expected<Tool, DecodeError> tool_at(const json::Value& value, strv path) {
-  if (not value.is_object()) return s::unexpected(wrong_type(path, "object", value));
-  const json::Object& obj = *value.as_object();
-
-  Tool t;
-  if (auto e = read_string(t.name, obj, "name", path, true))         return s::unexpected(*e);
-  if (auto e = read_string(t.description, obj, "description", path)) return s::unexpected(*e);
-  if (const json::Value* params = obj.find("parameters")) t.parameters = *params;
-  return t;
 }
 
 s::expected<Context, DecodeError> context_at(const json::Value& value, strv path) {

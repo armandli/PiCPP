@@ -743,8 +743,7 @@ TEST(OpenAiCompletions, ModelsIsEmptyOnHttpError) {
 }
 
 // ===========================================================================
-// TODO(M3): convert_messages reads the system prompt from the resolved
-// transcript.  These fail until the TODO(M3) in convert_messages is done.
+// convert_messages reads the system prompt from the resolved transcript.
 // ===========================================================================
 
 TEST(ConvertMessages, LeadingSystemMessageInTheTranscriptIsTheSystemPrompt) {

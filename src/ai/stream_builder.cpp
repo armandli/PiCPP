@@ -25,7 +25,7 @@ StreamBuilder::StreamBuilder(EventStream stream, AssistantMessage initial)
   , mMessage(s::move(initial)) {
   if (mMessage.timestamp == 0)
     mMessage.timestamp = now_ms();
-  // TODO(M3): stamp mMessage.stop_reason = StopReason::pending (see header).
+  mMessage.stop_reason = StopReason::pending;
 }
 
 void StreamBuilder::start() {
@@ -173,10 +173,13 @@ void StreamBuilder::set_usage(const Usage& usage) {
 
 void StreamBuilder::finish(StopReason reason) {
   if (mFinished) return;
-  // TODO(M3): also route pending and deferred to fail() (as StopReason::error; see header).
-  if (reason == StopReason::error or reason == StopReason::aborted){
+
+  switch (reason){
+  break; case StopReason::error: case StopReason::aborted:
+         case StopReason::pending: case StopReason::deferred:
     fail(reason, "stream finished with reason " + str(to_string(reason)));
     return;
+  break; default:; // do nothing
   }
 
   switch (mOpen){

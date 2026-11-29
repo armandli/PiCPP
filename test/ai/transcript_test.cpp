@@ -7,8 +7,7 @@
 #include <json/parse.h>
 #include <util/aliases.h>
 
-// TODO(M3): every test here fails until the stubs in ai/transcript.cpp are
-// implemented.  Expected values follow Pi v1.5.0's ai/src/utils/transcript.ts.
+// Expected values follow Pi v1.5.0's ai/src/utils/transcript.ts.
 
 using namespace pi::ai;
 namespace j = pi::json;

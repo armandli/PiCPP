@@ -180,7 +180,8 @@ TEST(Encode, Model) {
               R"({"id":"qwen","name":"Qwen","api":"openai-completions","provider":"ollama",)"
               R"("baseUrl":"http://localhost:11434/v1","reasoning":true,"contextWindow":32768,"maxTokens":8192,)"
               R"("compat":{"supportsDeveloperRole":false,"supportsReasoningEffort":false,)"
-              R"("supportsUsageInStreaming":true,"maxTokensField":"max_tokens"}})");
+              R"("supportsUsageInStreaming":true,"maxTokensField":"max_tokens",)"
+              R"("supportsMidConvoSystemMessages":false}})");
 }
 
 // ===========================================================================
@@ -355,8 +356,7 @@ TEST(DecodeError, ModelRequiresId) {
 }
 
 // ===========================================================================
-// TODO(M3): Pi v1.5.0 follow-ups.  These fail until the TODO(M3) stubs in
-// ai/types.cpp are implemented.
+// Pi v1.5.0: StopReason pending / deferred and SystemMessage.
 // ===========================================================================
 
 TEST(StopReason, PendingAndDeferredUsePiNames) {

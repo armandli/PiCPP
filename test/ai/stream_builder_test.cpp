@@ -396,8 +396,7 @@ TEST(StreamBuilder, ZeroTimestampIsStampedWithNow) {
 }
 
 // ===========================================================================
-// TODO(M3): StopReason::pending.  These fail until the TODO(M3) stubs in
-// ai/stream_builder.cpp are implemented.
+// StopReason::pending: the partial message until the terminal event.
 // ===========================================================================
 
 TEST(StreamBuilder, PartialMessageIsPendingUntilTerminal) {
