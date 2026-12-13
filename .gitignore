@@ -69,3 +69,5 @@ Testing/
 
 # Top-level Makefile is hand-written (wraps CMake); only generated ones are ignored
 !/Makefile
+
+.claude/token-status

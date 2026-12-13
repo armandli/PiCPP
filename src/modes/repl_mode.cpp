@@ -6,15 +6,30 @@
 namespace pi::modes {
 
 ReplLine parse_repl_line(strv line) {
-  // TODO(M4): see header.
-  (void)line;
-  return {};
+  strv trimmed = util::trim(line);
+
+  if (trimmed.size() == 0) return {};
+
+  if (not util::starts_with(trimmed, "/"))
+    return {ReplLineKind::Prompt, (str)trimmed};
+
+  // The command word runs up to the first whitespace; arguments are ignored.
+  strv word = trimmed.substr(0, trimmed.find_first_of(" \t\r\n\v\f"));
+
+  if (word == "/quit" or word == "/exit") return {ReplLineKind::Quit, ""};
+  if (word == "/clear")                   return {ReplLineKind::Clear, ""};
+  if (word == "/models")                  return {ReplLineKind::Models, ""};
+  return {ReplLineKind::Unknown, (str)word};
 }
 
 str format_model_list(const vec<ai::Model>& models, strv current_id) {
-  // TODO(M4): see header.
-  (void)models; (void)current_id;
-  return {};
+  if (models.size() == 0) return "no models available\n";
+
+  str ret;
+  for (const ai::Model& model : models){
+    ret += s::format("{} {}\n", model.id == current_id ? "*" : " ", model.id);
+  }
+  return ret;
 }
 
 int run_repl_mode(
@@ -28,19 +43,42 @@ int run_repl_mode(
     s::ostream& err,
     util::CancelToken cancel
 ){
-  // TODO(M4): see header.  Shape:
-  //   vec<ai::Message> conversation;
-  //   for (;;) {
-  //     out << options.prompt << s::flush;
-  //     str line;
-  //     if (not s::getline(in, line)) { out << '\n'; return 0; }
-  //     ReplLine r = parse_repl_line(line);
-  //     switch (r.kind) { ... }
-  //   }
-  // PrintOptions{options.show_thinking, options.show_usage} for print_reply().
-  (void)provider; (void)model; (void)system_prompt; (void)stream_options;
-  (void)options; (void)in; (void)out; (void)err; (void)cancel;
-  return 1;
+  vec<ai::Message> conversation;
+  for (;;){
+    out << options.prompt << s::flush;
+    str line;
+    if (not s::getline(in, line)) { out << '\n'; return 0; }
+    ReplLine r = parse_repl_line(line);
+    switch (r.kind){
+    break; case ReplLineKind::Prompt: {
+      conversation.push_back(ai::UserMessage{vec<ai::UserContent>{ai::TextContent{r.text}}, ai::now_ms()});
+      PrintedReply reply = print_reply(
+          provider,
+          model,
+          ai::Context{(str)system_prompt, conversation, {}},
+          stream_options,
+          PrintOptions{options.show_thinking, options.show_usage},
+          out,
+          err,
+          cancel
+      );
+      if (reply.code == 130) return 130;
+      // Any failure drops the unanswered UserMessage so the history stays clean.
+      if (reply.code == 0) conversation.push_back(reply.message);
+      else                 conversation.pop_back();
+    }
+    break; case ReplLineKind::Models:
+      out << format_model_list(provider.models(), model.id) << s::flush;
+    break; case ReplLineKind::Clear:
+      conversation.clear();
+      err << "context cleared\n" << s::flush;
+    break; case ReplLineKind::Quit:
+      return 0;
+    break; case ReplLineKind::Empty:; // do nothing
+    break; case ReplLineKind::Unknown:
+      err << s::format("unknown command: {} (try /models, /clear, /quit)\n", r.text) << s::flush;
+    }
+  }
 }
 
 }  // namespace pi::modes

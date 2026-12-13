@@ -333,11 +333,11 @@ For the follow-ups: `pi:ai/src/utils/{transcript,text}.ts`, `pi:ai/README.md` ("
 
 **Goal:** a conversation in plain stdin/stdout before any TUI work.
 
-- [ ] `modes/repl_mode`: read a line, append `UserMessage`, stream the answer, append `AssistantMessage`, repeat;
+- [x] `modes/repl_mode`: read a line, append `UserMessage`, stream the answer, append `AssistantMessage`, repeat;
       `/quit`, `/clear`
-- [ ] Ollama model discovery: `GET /v1/models` → `std::vector<Model>`; `/models` lists them
-- [ ] Default `context_window` / `max_tokens` when the server doesn't say (make them configurable later in M7)
-- [ ] Tests: REPL loop driven by a faux provider and `std::istringstream`/`std::ostringstream`
+- [x] Ollama model discovery: `GET /v1/models` → `std::vector<Model>`; `/models` lists them
+- [x] Default `context_window` / `max_tokens` when the server doesn't say (make them configurable later in M7)
+- [x] Tests: REPL loop driven by a faux provider and `std::istringstream`/`std::ostringstream`
 
 `/clear` and `/models` are REPL-only conveniences, not Pi commands. M12's registry replaces them with Pi's `/new`
 and `/model`.

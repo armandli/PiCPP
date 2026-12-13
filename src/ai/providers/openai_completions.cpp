@@ -12,8 +12,6 @@
 namespace pi::ai::providers {
 
 Model make_ollama_model(str id, str base_url, const ModelDefaults& defaults) {
-  // TODO(M4): take context_window / max_tokens from `defaults`.
-  (void)defaults;
   //TODO: is there a better way to strip trailing slash ?
   if (base_url.size() > 0 and base_url.back() == '/')
     base_url = base_url.substr(0, base_url.size()-1);
@@ -24,8 +22,8 @@ Model make_ollama_model(str id, str base_url, const ModelDefaults& defaults) {
     /*provider*/"ollama",
     base_url,
     /*reasoning*/true,
-    /*context_window*/32768,
-    /*max_tokens*/8192,
+    defaults.context_window,
+    defaults.max_tokens,
     ollama_compat()
   };
 }
@@ -35,9 +33,34 @@ s::expected<vec<Model>, str> parse_models_response(
     strv base_url,
     const ModelDefaults& defaults
 ){
-  // TODO(M4): see header.
-  (void)body; (void)base_url; (void)defaults;
-  return s::unexpected(str("parse_models_response: not implemented"));
+  s::expected<json::Value, json::ParseError> content = json::parse(body);
+
+  if (not content.has_value())
+    return s::unexpected(s::format("invalid models response: {}", content.error().message));
+
+  const json::Object* body_obj = (*content).as_object();
+
+  if (body_obj == nullptr or (*body_obj).find("data") == nullptr)
+    return s::unexpected("invalid models response: no data array");
+
+  const json::Value* data_v = (*body_obj).find("data");
+
+  if (data_v == nullptr or not (*data_v).is_array())
+    return s::unexpected(s::format("unexpected response format: {}", body));
+
+  const json::Array* data_a = (*data_v).as_array();
+
+  vec<Model> ret;
+
+  for (const json::Value& item : *data_a){
+    const json::Object* item_obj = item.as_object();
+    if (item_obj == nullptr or (*item_obj).find("id") == nullptr) continue;
+    const json::Value* id_v = (*item_obj).find("id");
+    if (id_v == nullptr or not (*id_v).is_string()) continue;
+    opt<strv> id_s = (*id_v).as_string();
+    ret.push_back(make_ollama_model((str)*id_s, (str)base_url, defaults));
+  }
+  return ret;
 }
 
 s::expected<vec<Model>, str> list_models(
@@ -47,9 +70,20 @@ s::expected<vec<Model>, str> list_models(
     const util::CancelToken& cancel,
     const http::HttpHeaders& extra_headers
 ){
-  // TODO(M4): see header.
-  (void)transport; (void)base_url; (void)defaults; (void)cancel; (void)extra_headers;
-  return s::unexpected(str("list_models: not implemented"));
+  http::HttpHeaders headers = {{"Accept", "application/json"}};
+  for (const http::HttpHeader& h : extra_headers)
+    headers.push_back(h);
+  s::expected<http::HttpResponse, http::HttpError> resp = transport.get((str)base_url + "/models", headers, cancel);
+  if (not resp.has_value()){
+    const http::HttpError& e = resp.error();
+    switch (e.kind){
+    break; case http::HttpErrorKind::Cancelled: return s::unexpected(str("request aborted"));
+    break; case http::HttpErrorKind::Status:    return s::unexpected(s::format("HTTP {}: {}", e.status, e.message));
+    break; default:                             return s::unexpected(e.message);
+    }
+  }
+
+  return parse_models_response((*resp).body, base_url, defaults);
 }
 
 json::Value convert_messages(const Model& model, const Context& context) {
@@ -295,8 +329,9 @@ strv OpenAiCompletionsProvider::id() const {
 }
 
 vec<Model> OpenAiCompletionsProvider::models() {
-  // TODO(M4): see header.
-  return {};
+  s::expected<vec<Model>, str> res = list_models(*mTransport, mOptions.base_url, mOptions.model_defaults, util::CancelToken{}, mOptions.extra_headers);
+  if (not res.has_value()) return vec<Model>{};
+  return *res;
 }
 
 EventStream OpenAiCompletionsProvider::stream(

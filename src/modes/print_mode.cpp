@@ -25,6 +25,20 @@ int run_print_mode(
     s::ostream& err,
     util::CancelToken cancel
 ){
+  PrintedReply r = print_reply(provider, model, context, stream_options, options, out, err, cancel);
+  return r.code;
+}
+
+PrintedReply print_reply(
+    ai::Provider& provider,
+    const ai::Model& model,
+    const ai::Context& context,
+    const ai::StreamOptions& stream_options,
+    const PrintOptions& options,
+    s::ostream& out,
+    s::ostream& err,
+    util::CancelToken cancel
+){
   // Last char written to each stream ('\0' = nothing written yet).
   char out_last = '\0';
   char err_last = '\0';
@@ -38,9 +52,11 @@ int run_print_mode(
     out.flush();
   };
 
+  PrintedReply reply;
+
   ai::EventStream stream = provider.stream(model, context, stream_options, cancel);
   while (auto event = stream.next()){
-    // -1: keep streaming; otherwise the exit code.
+    // -1: keep streaming; otherwise exit code
     int rcode = s::visit(util::Overloaded {
       [&](const ai::TextDeltaEvent& e) -> int {
         if (e.delta.empty()) return -1;
@@ -68,6 +84,7 @@ int run_print_mode(
         finish_out();
         if (options.show_usage) err << format_usage(e.message.usage) << '\n';
         err.flush();
+        reply.message = e.message;
         return 0;
       },
       [&](const ai::ErrorEvent& e) -> int {
@@ -75,39 +92,27 @@ int run_print_mode(
         if (e.reason == ai::StopReason::aborted){
           err << "aborted\n";
           err.flush();
+          reply.message = e.message;
           return 130;
         }
         err << "error: " << e.message.error_message << '\n';
         err.flush();
+        reply.message = e.message;
         return 1;
       },
+      //TODO: not handling tool calls for now
       [](const auto&) -> int { return -1; },
     }, *event);
-    if (rcode >= 0) return rcode;
+    if (rcode >= 0){
+      reply.code = rcode;
+      return reply;
+    }
   }
-  // The stream ended without a terminal event; treat it as a provider error.
   finish_out();
   err << "error: stream ended without a result\n";
   err.flush();
-  return 1;
-}
-
-PrintedReply print_reply(
-    ai::Provider& provider,
-    const ai::Model& model,
-    const ai::Context& context,
-    const ai::StreamOptions& stream_options,
-    const PrintOptions& options,
-    s::ostream& out,
-    s::ostream& err,
-    util::CancelToken cancel
-){
-  // TODO(M4): see header.  Move run_print_mode's event loop here, capture the
-  // terminal event's message, and reduce run_print_mode to a wrapper; its
-  // tests must stay green.
-  (void)provider; (void)model; (void)context; (void)stream_options;
-  (void)options; (void)out; (void)err; (void)cancel;
-  return {};
+  reply.code = 1;
+  return reply;
 }
 
 }  // namespace pi::modes
