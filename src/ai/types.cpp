@@ -127,6 +127,7 @@ json::Value encode(const AssistantContent& content) {
       cobj.set("id", json::Value(c.id));
       cobj.set("name", json::Value(c.name));
       cobj.set("arguments", c.arguments);
+      // TODO(M5): "argumentsError" when c.arguments_error is non-empty (see types.h).
       return json::Value(s::move(cobj));
     },
   }, content);
@@ -170,6 +171,7 @@ json::Value encode(const Message& message) {
       for (const UserContent& c : m.content)
         contents.emplace_back(encode(c));
       mobj.set("content", json::Value(s::move(contents)));
+      // TODO(M5): "details" (before "isError") when m.details isn't null (see types.h).
       mobj.set("isError", json::Value(m.is_error));
       mobj.set("timestamp", json::Value(m.timestamp));
       return json::Value(s::move(mobj));
@@ -498,6 +500,7 @@ s::expected<AssistantContent, DecodeError> assistant_content_at(const json::Valu
     if (auto e = read_string(c.id, obj, "id", path, true))     return s::unexpected(*e);
     if (auto e = read_string(c.name, obj, "name", path, true)) return s::unexpected(*e);
     if (const json::Value* args = obj.find("arguments")) c.arguments = *args;
+    // TODO(M5): optional string "argumentsError" → c.arguments_error.
     return c;
   }
   return s::unexpected(s::format("{}: unknown content type \"{}\" (expected text, thinking or toolCall)",
@@ -572,6 +575,7 @@ s::expected<Message, DecodeError> message_at(const json::Value& value, strv path
     if (auto e = read_user_content(m.content, obj, path))                    return s::unexpected(*e);
     if (auto e = read_bool(m.is_error, obj, "isError", path))                return s::unexpected(*e);
     if (auto e = read_int(m.timestamp, obj, "timestamp", path))              return s::unexpected(*e);
+    // TODO(M5): any "details" value → m.details.
     return m;
   }
   if (role == "system"){

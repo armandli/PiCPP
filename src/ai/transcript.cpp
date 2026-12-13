@@ -151,4 +151,10 @@ TranscriptContext resolve_transcript(const TranscriptContext& context, bool supp
     return collapse_system_messages(context);
 }
 
+ToolStateChanges get_tool_state_changes(const vec<Tool>& current, const vec<Tool>& target) {
+  // TODO(M5): implement (see header).
+  (void)current; (void)target;
+  return {};
+}
+
 }  // namespace pi::ai

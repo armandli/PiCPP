@@ -76,6 +76,20 @@ str render_system_message_update(const SystemMessage& message);
 // leads (when there is one), followed by every non-system message in order.
 TranscriptContext collapse_system_messages(const TranscriptContext& context);
 
+// The difference between two tool sets (Pi: ToolStateChanges /
+// getToolStateChanges).  The agent loop declares it to the model as a
+// SystemMessage before each request, so replaying the transcript always gives
+// the tools the runtime can execute.
+struct ToolStateChanges {
+  vec<Tool>          tools_added;    // in `target` order: tools missing from `current`, or differing from it
+  vec<ToolReference> tools_removed;  // in `current` order: names missing from `target`
+
+  bool operator==(const ToolStateChanges&) const = default;
+};
+
+// TODO(M5): stub in transcript.cpp; tested in test/ai/transcript_test.cpp.
+ToolStateChanges get_tool_state_changes(const vec<Tool>& current, const vec<Tool>& target);
+
 // `context` unchanged when supports_mid_convo_system_messages, else
 // collapse_system_messages(context).
 TranscriptContext resolve_transcript(const TranscriptContext& context, bool supports_mid_convo_system_messages);

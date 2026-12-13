@@ -10,6 +10,8 @@ namespace pi::ai {
 namespace {
 // Raw tool call arguments to a JSON object: blank text and null are {}, anything
 // else must parse to an object.  The error is the reason, without the tool's name.
+// TODO(M5): replace with json::parse_tool_call_arguments and stop failing the
+// stream on bad arguments (see header).
 s::expected<json::Value, str> parse_tool_args(strv raw) {
   if (util::trim(raw).empty()) return json::object_value();
   s::expected<json::Value, json::ParseError> args = json::parse(raw);
@@ -163,6 +165,8 @@ void StreamBuilder::toolcall_delta(strv json_fragment) {
 
   size_t idx = mMessage.content.size()-1;
   mToolArgs += json_fragment;
+  // TODO(M5): refresh the open ToolCall's arguments with
+  // json::parse_streaming_json(mToolArgs) (see header).
   mStream.push(ToolCallDeltaEvent{idx, (str)json_fragment});
 }
 

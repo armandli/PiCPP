@@ -432,3 +432,65 @@ TEST(Decode, ModelMidConvoSystemMessagesFlagRoundTrips) {
     ASSERT_TRUE(back.has_value()) << back.error();
     EXPECT_TRUE(back->compat.supports_mid_convo_system_messages);
 }
+
+// ===========================================================================
+// TODO(M5): ToolCall::arguments_error and ToolResultMessage::details fail until
+// encode / decode in ai/types.cpp handle them (see types.h).
+// ===========================================================================
+
+TEST(Encode, ToolCallOmitsEmptyArgumentsError) {
+    ToolCall c{"call_1", "read", j::object_value()};
+    EXPECT_EQ(j::to_json(encode(AssistantContent{c})),
+              R"({"type":"toolCall","id":"call_1","name":"read","arguments":{}})");
+}
+
+TEST(Encode, ToolCallWithArgumentsError) {
+    ToolCall c{"call_1", "read", j::object_value(), "bad json"};
+    EXPECT_EQ(j::to_json(encode(AssistantContent{c})),
+              R"({"type":"toolCall","id":"call_1","name":"read","arguments":{},"argumentsError":"bad json"})");
+}
+
+TEST(Decode, ToolCallArgumentsErrorRoundTrip) {
+    AssistantContent c = ToolCall{"call_1", "read", j::object_value(), "Tool arguments must be a JSON object"};
+    auto back = decode_assistant_content(encode(c));
+    ASSERT_TRUE(back.has_value()) << back.error();
+    EXPECT_EQ(*back, c);
+}
+
+TEST(Decode, ToolCallArgumentsErrorFromPiJson) {
+    auto back = decode_assistant_content(
+        parse_or_die(R"({"type":"toolCall","id":"c","name":"ls","arguments":{},"argumentsError":"oops"})"));
+    ASSERT_TRUE(back.has_value()) << back.error();
+    ASSERT_TRUE(s::holds_alternative<ToolCall>(*back));
+    EXPECT_EQ(s::get<ToolCall>(*back).arguments_error, "oops");
+}
+
+TEST(Encode, ToolResultMessageOmitsNullDetails) {
+    Message m = ToolResultMessage{"call_1", "read", {TextContent{"x"}}, false, 9, j::Value{}};
+    EXPECT_EQ(j::to_json(encode(m)),
+              R"({"role":"toolResult","toolCallId":"call_1","toolName":"read",)"
+              R"("content":[{"type":"text","text":"x"}],"isError":false,"timestamp":9})");
+}
+
+TEST(Encode, ToolResultMessageDetailsBeforeIsError) {
+    Message m = ToolResultMessage{"call_1", "read", {TextContent{"x"}}, false, 9,
+                                  parse_or_die(R"({"truncation":{"truncated":true}})")};
+    EXPECT_EQ(j::to_json(encode(m)),
+              R"({"role":"toolResult","toolCallId":"call_1","toolName":"read",)"
+              R"("content":[{"type":"text","text":"x"}],"details":{"truncation":{"truncated":true}},)"
+              R"("isError":false,"timestamp":9})");
+}
+
+TEST(Decode, ToolResultDetailsRoundTrip) {
+    Message m = ToolResultMessage{"call_1", "read", {TextContent{"x"}}, true, 3, parse_or_die(R"({"a":[1,2]})")};
+    auto back = decode_message(encode(m));
+    ASSERT_TRUE(back.has_value()) << back.error();
+    EXPECT_EQ(*back, m);
+}
+
+TEST(Decode, ToolResultDetailsMayBeAnyJson) {
+    auto back = decode_message(parse_or_die(
+        R"({"role":"toolResult","toolCallId":"c","toolName":"ls","content":[],"details":"text","isError":false,"timestamp":1})"));
+    ASSERT_TRUE(back.has_value()) << back.error();
+    EXPECT_EQ(s::get<ToolResultMessage>(*back).details, j::Value("text"));
+}

@@ -109,3 +109,13 @@ str to_json(const Value& v) {
 }
 
 }  // namespace pi::json
+
+namespace pi::json {
+
+str to_json_pretty(const Value& v, int indent) {
+  // TODO(M5): implement (see header).
+  (void)indent;
+  return to_json(v);
+}
+
+}  // namespace pi::json

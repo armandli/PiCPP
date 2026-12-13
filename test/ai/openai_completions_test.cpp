@@ -1,5 +1,6 @@
 #include <ai/providers/openai_completions.h>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -278,10 +279,90 @@ TEST(ConvertMessages, AssistantWithoutTextIsSkipped) {
     EXPECT_EQ(j::to_json(convert_messages(ollama(), c)), R"([{"role":"user","content":"q"}])");
 }
 
-TEST(ConvertMessages, ToolResultsAreSkippedUntilM5) {
+// ---------------------------------------------------------------------------
+// TODO(M5): tool calls and tool results in convert_messages (replaces the M3
+// test ToolResultsAreSkippedUntilM5).  Expected JSON follows Pi v1.5.0's
+// convertMessages in ai/src/api/openai-completions.ts.
+// ---------------------------------------------------------------------------
+
+namespace {
+AssistantMessage calls_tools(vec<AssistantContent> content) {
+    AssistantMessage a;
+    a.content = s::move(content);
+    a.stop_reason = StopReason::toolUse;
+    return a;
+}
+}  // namespace
+
+TEST(ConvertMessages, ToolResultBecomesToolRole) {
     Context c = ask("q");
     c.messages.push_back(ToolResultMessage{"call_1", "read", {TextContent{"x"}}, false, 2});
+    EXPECT_EQ(j::to_json(convert_messages(ollama(), c)),
+              R"([{"role":"user","content":"q"},{"role":"tool","content":"x","tool_call_id":"call_1"}])");
+}
+
+TEST(ConvertMessages, ToolResultTextBlocksJoinWithNewline) {
+    Context c = ask("q");
+    c.messages.push_back(ToolResultMessage{"call_1", "read", {TextContent{"a"}, TextContent{"b"}}, true, 2});
+    EXPECT_EQ(j::to_json(convert_messages(ollama(), c)),
+              R"([{"role":"user","content":"q"},{"role":"tool","content":"a\nb","tool_call_id":"call_1"}])");
+}
+
+TEST(ConvertMessages, EmptyToolResultGetsAPlaceholder) {
+    for (vec<UserContent> content : {vec<UserContent>{}, vec<UserContent>{TextContent{"  \n"}}}) {
+        Context c = ask("q");
+        c.messages.push_back(ToolResultMessage{"call_1", "bash", content, false, 2});
+        EXPECT_EQ(j::to_json(convert_messages(ollama(), c)),
+                  R"js([{"role":"user","content":"q"},{"role":"tool","content":"(no tool output)","tool_call_id":"call_1"}])js");
+    }
+}
+
+TEST(ConvertMessages, ImageOnlyToolResultGetsAPlaceholder) {
+    Context c = ask("q");
+    c.messages.push_back(ToolResultMessage{"call_1", "read", {ImageContent{"AAAA", "image/png"}}, false, 2});
+    EXPECT_EQ(j::to_json(convert_messages(ollama(), c)),
+              R"([{"role":"user","content":"q"},)"
+              R"js({"role":"tool","content":"(see attached image)","tool_call_id":"call_1"}])js");
+}
+
+TEST(ConvertMessages, AssistantToolCallsWithoutTextOmitContent) {
+    Context c = ask("q");
+    c.messages.push_back(calls_tools({ToolCall{"call_1", "read", parse_or_die(R"({"path":"a.txt"})")}}));
+    EXPECT_EQ(j::to_json(convert_messages(ollama(), c)),
+              R"([{"role":"user","content":"q"},{"role":"assistant","tool_calls":[)"
+              R"({"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}}]}])");
+}
+
+TEST(ConvertMessages, AssistantTextComesBeforeToolCalls) {
+    Context c = ask("q");
+    c.messages.push_back(calls_tools({ThinkingContent{"hmm"}, TextContent{"Let me look."},
+                                      ToolCall{"call_1", "ls", j::object_value()},
+                                      ToolCall{"call_2", "read", parse_or_die(R"({"path":"b"})")}}));
+    EXPECT_EQ(j::to_json(convert_messages(ollama(), c)),
+              R"([{"role":"user","content":"q"},{"role":"assistant","content":"Let me look.","tool_calls":[)"
+              R"({"id":"call_1","type":"function","function":{"name":"ls","arguments":"{}"}},)"
+              R"({"id":"call_2","type":"function","function":{"name":"read","arguments":"{\"path\":\"b\"}"}}]}])");
+}
+
+TEST(ConvertMessages, AssistantWithNeitherTextNorToolCallsIsStillSkipped) {
+    Context c = ask("q");
+    c.messages.push_back(calls_tools({ThinkingContent{"only"}, TextContent{""}}));
     EXPECT_EQ(j::to_json(convert_messages(ollama(), c)), R"([{"role":"user","content":"q"}])");
+}
+
+TEST(ConvertMessages, FullToolRoundTrip) {
+    Context c = ask("what is in a.txt?");
+    c.messages.push_back(calls_tools({ToolCall{"call_1", "read", parse_or_die(R"({"path":"a.txt"})")}}));
+    c.messages.push_back(ToolResultMessage{"call_1", "read", {TextContent{"hello"}}, false, 3});
+    AssistantMessage answer;
+    answer.content = {TextContent{"It says hello."}};
+    c.messages.push_back(answer);
+    EXPECT_EQ(j::to_json(convert_messages(ollama(), c)),
+              R"([{"role":"user","content":"what is in a.txt?"},)"
+              R"({"role":"assistant","tool_calls":[{"id":"call_1","type":"function",)"
+              R"("function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}}]},)"
+              R"({"role":"tool","content":"hello","tool_call_id":"call_1"},)"
+              R"({"role":"assistant","content":"It says hello."}])");
 }
 
 // ===========================================================================
@@ -773,4 +854,312 @@ TEST(ConvertMessages, LaterSystemMessageStaysInPlaceWhenSupported) {
               R"([{"role":"system","content":"base"},{"role":"user","content":"q1"},)"
               R"({"role":"system","content":"Updated system prompt section \"rules\":\n\n<rules>b</rules>"},)"
               R"({"role":"user","content":"q2"}])");
+}
+
+// ===========================================================================
+// TODO(M5): tool calling.  Every test below fails until convert_tools,
+// build_request's "tools" and ChunkDecoder's delta.tool_calls handling are
+// implemented in ai/providers/openai_completions.cpp (see the header).
+// Expected values follow Pi v1.5.0's convertTools / buildParams / the stream
+// loop in ai/src/api/openai-completions.ts.
+// ===========================================================================
+
+namespace {
+Tool read_tool() {
+    return Tool{"read", "Read a file", parse_or_die(R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})")};
+}
+Tool ls_tool() {
+    return Tool{"ls", "List a directory", parse_or_die(R"({"type":"object"})")};
+}
+
+// delta.tool_calls entry; empty fields are left out.
+str tool_call_entry(opt<int> index, strv id, strv name, opt<strv> arguments) {
+    j::Object e;
+    if (index) e.set("index", j::Value(*index));
+    if (not id.empty()) e.set("id", j::Value(id));
+    if (not id.empty() or not name.empty()) e.set("type", j::Value("function"));
+    j::Object f;
+    if (not name.empty()) f.set("name", j::Value(name));
+    if (arguments) f.set("arguments", j::Value(*arguments));
+    e.set("function", j::Value(f));
+    return j::to_json(j::Value(e));
+}
+str tool_calls_delta(const vec<str>& entries) {
+    str out = R"({"tool_calls":[)";
+    for (s::size_t i = 0; i < entries.size(); ++i) out += (i ? "," : "") + entries[i];
+    return out + "]}";
+}
+const ToolCall& call_at(const AssistantMessage& m, s::size_t i) {
+    return s::get<ToolCall>(m.content.at(i));
+}
+
+// Synthetic fixtures, hand-written in the documented chunk shapes:
+//  - openai_tool_call_split.sse: OpenAI style.  The first entry carries index,
+//    id and name with empty arguments; the arguments then arrive in 11
+//    fragments with only "index"; finish_reason "tool_calls"; a usage chunk.
+//  - ollama_two_tool_calls.sse: Ollama 0.40 style.  A reasoning chunk, then
+//    one chunk with two whole calls (index, id, name, complete arguments),
+//    finish_reason "tool_calls", a usage chunk.
+constexpr strv FIXTURE_OPENAI_SPLIT = "ai/fixtures/openai_tool_call_split.sse";
+constexpr strv FIXTURE_OLLAMA_TWO   = "ai/fixtures/ollama_two_tool_calls.sse";
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// convert_tools
+// ---------------------------------------------------------------------------
+
+TEST(ConvertTools, FunctionDeclarationsInOrder) {
+    EXPECT_EQ(j::to_json(convert_tools({read_tool(), ls_tool()})),
+              R"([{"type":"function","function":{"name":"read","description":"Read a file",)"
+              R"("parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},)"
+              R"({"type":"function","function":{"name":"ls","description":"List a directory","parameters":{"type":"object"}}}])");
+}
+
+TEST(ConvertTools, NeverSendsStrictForOllama) {
+    j::Value tools = convert_tools({read_tool()});
+    ASSERT_TRUE(tools.is_array());
+    ASSERT_EQ(tools.size(), 1u);
+    const j::Value* fn = tools[0].find("function");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_EQ(fn->find("strict"), nullptr);
+}
+
+TEST(ConvertTools, NoToolsIsEmptyArray) {
+    EXPECT_EQ(j::to_json(convert_tools({})), "[]");
+}
+
+// ---------------------------------------------------------------------------
+// build_request: "tools"
+// ---------------------------------------------------------------------------
+
+TEST(BuildRequest, ToolsComeLast) {
+    Context c = ask("hi");
+    c.tools = {ls_tool()};
+    StreamOptions o;
+    o.temperature = 0.5;
+    EXPECT_EQ(j::to_json(build_request(ollama("m"), c, o)),
+              R"({"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,)"
+              R"("stream_options":{"include_usage":true},"max_tokens":8192,"temperature":0.5,)"
+              R"("tools":[{"type":"function","function":{"name":"ls","description":"List a directory",)"
+              R"("parameters":{"type":"object"}}}]})");
+}
+
+TEST(BuildRequest, ToolsComeFromTheTranscript) {
+    // Declared in system messages, not Context::tools: read added, then ls added and read removed.
+    Context c;
+    c.messages = {SystemMessage{"", {}, {read_tool()}, {}, 0}, UserMessage{{TextContent{"q1"}}, 1},
+                  SystemMessage{"", {}, {ls_tool()}, {ToolReference{"read"}}, 2}, UserMessage{{TextContent{"q2"}}, 3}};
+    j::Value body = build_request(ollama("m"), c, {});
+    const j::Value* tools = body.find("tools");
+    ASSERT_NE(tools, nullptr);
+    EXPECT_EQ(*tools, convert_tools({ls_tool()}));
+}
+
+TEST(BuildRequest, ContextToolsReachTheRequestThroughNormalization) {
+    Context c = ask("hi");
+    c.tools = {read_tool(), ls_tool()};
+    const j::Value* tools = build_request(ollama("m"), c, {}).find("tools");
+    ASSERT_NE(tools, nullptr);
+    EXPECT_EQ(*tools, convert_tools({read_tool(), ls_tool()}));
+}
+
+TEST(BuildRequest, ToolHistoryWithoutToolsSendsEmptyTools) {
+    Context c = ask("q");
+    c.messages.push_back(calls_tools({ToolCall{"call_1", "ls", j::object_value()}}));
+    c.messages.push_back(ToolResultMessage{"call_1", "ls", {TextContent{"a"}}, false, 2});
+    const j::Value* tools = build_request(ollama("m"), c, {}).find("tools");
+    ASSERT_NE(tools, nullptr);
+    EXPECT_EQ(j::to_json(*tools), "[]");
+}
+
+TEST(BuildRequest, ToolResultAloneCountsAsToolHistory) {
+    Context c = ask("q");
+    c.messages.push_back(ToolResultMessage{"call_1", "ls", {TextContent{"a"}}, false, 2});
+    EXPECT_NE(build_request(ollama("m"), c, {}).find("tools"), nullptr);
+}
+
+TEST(BuildRequest, NoToolsAndNoHistoryOmitsTools) {
+    EXPECT_EQ(build_request(ollama("m"), ask("hi"), {}).find("tools"), nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// ChunkDecoder: delta.tool_calls
+// ---------------------------------------------------------------------------
+
+TEST(ChunkDecoder, ToolCallSplitAcrossChunks) {
+    DecoderHarness d;
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(0, "call_1", "read", "")})));
+    for (strv frag : {R"({")", "path", R"(":")", "a.txt", R"("})"})
+        d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(0, "", "", frag)})));
+    d.decoder.on_data(delta_chunk("{}", R"("tool_calls")"));
+    d.decoder.on_data("[DONE]");
+    vec<AssistantMessageEvent> ev = d.events();
+    EXPECT_EQ(collapsed_kinds(ev), (vec<str>{"start", "toolcall_start", "toolcall_delta", "toolcall_end", "done"}));
+    ASSERT_GE(ev.size(), 2u);
+    EXPECT_EQ(ev[1], (AssistantMessageEvent{(ToolCallStartEvent{0, "call_1", "read"})}));
+    EXPECT_EQ(s::count_if(ev.begin(), ev.end(), [](const auto& e) { return s::holds_alternative<ToolCallDeltaEvent>(e); }), 5)
+        << "one delta per non-empty arguments fragment";
+    AssistantMessage m = terminal_message(ev);
+    EXPECT_EQ(m.stop_reason, StopReason::toolUse);
+    EXPECT_EQ(m.content, (vec<AssistantContent>{ToolCall{"call_1", "read", parse_or_die(R"({"path":"a.txt"})")}}));
+}
+
+TEST(ChunkDecoder, TwoParallelCallsByIndex) {
+    DecoderHarness d;
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(0, "call_a", "ls", "")})));
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(0, "", "", R"({"path":)")})));
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(0, "", "", R"("."})")})));
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(1, "call_b", "read", "")})));
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(1, "", "", R"({"path":"b"})")})));
+    d.decoder.on_data(delta_chunk("{}", R"("tool_calls")"));
+    d.decoder.on_data("[DONE]");
+    vec<AssistantMessageEvent> ev = d.events();
+    EXPECT_EQ(collapsed_kinds(ev), (vec<str>{"start", "toolcall_start", "toolcall_delta", "toolcall_end",
+                                             "toolcall_start", "toolcall_delta", "toolcall_end", "done"}));
+    AssistantMessage m = terminal_message(ev);
+    ASSERT_EQ(m.content.size(), 2u);
+    EXPECT_EQ(call_at(m, 0), (ToolCall{"call_a", "ls", parse_or_die(R"({"path":"."})")}));
+    EXPECT_EQ(call_at(m, 1), (ToolCall{"call_b", "read", parse_or_die(R"({"path":"b"})")}));
+}
+
+TEST(ChunkDecoder, OllamaSendsWholeCallsInOneEntry) {
+    DecoderHarness d;
+    d.decoder.on_data(delta_chunk(R"({"role":"assistant","content":"",)" +
+                                  tool_calls_delta({tool_call_entry(0, "call_1", "ls", R"({"path":"."})"),
+                                                    tool_call_entry(1, "call_2", "read", R"({"path":"x"})")})
+                                      .substr(1)));
+    d.decoder.on_data(delta_chunk(R"({"content":""})", R"("tool_calls")"));
+    d.decoder.on_data("[DONE]");
+    vec<AssistantMessageEvent> ev = d.events();
+    EXPECT_EQ(kinds(ev), (vec<str>{"start", "toolcall_start", "toolcall_delta", "toolcall_end",
+                                   "toolcall_start", "toolcall_delta", "toolcall_end", "done"}));
+    AssistantMessage m = terminal_message(ev);
+    ASSERT_EQ(m.content.size(), 2u);
+    EXPECT_EQ(call_at(m, 0).name, "ls");
+    EXPECT_EQ(call_at(m, 1), (ToolCall{"call_2", "read", parse_or_die(R"({"path":"x"})")}));
+}
+
+TEST(ChunkDecoder, EntriesWithoutIndexMatchById) {
+    DecoderHarness d;
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(s::nullopt, "c1", "read", R"({"a")")})));
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(s::nullopt, "c1", "", ":1}")})));
+    d.decoder.on_data(delta_chunk("{}", R"("tool_calls")"));
+    d.decoder.on_data("[DONE]");
+    AssistantMessage m = terminal_message(d.events());
+    EXPECT_EQ(m.content, (vec<AssistantContent>{ToolCall{"c1", "read", parse_or_die(R"({"a":1})")}}));
+}
+
+TEST(ChunkDecoder, LateEntryForAnEarlierCallIsIgnored) {
+    DecoderHarness d;
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(0, "a", "ls", "{}")})));
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(1, "b", "ls", "{}")})));
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(0, "", "", R"({"x":1})")})));
+    d.decoder.on_data(delta_chunk("{}", R"("tool_calls")"));
+    d.decoder.on_data("[DONE]");
+    vec<AssistantMessageEvent> ev = d.events();
+    AssistantMessage m = terminal_message(ev);
+    EXPECT_EQ(m.stop_reason, StopReason::toolUse);
+    ASSERT_EQ(m.content.size(), 2u);
+    EXPECT_EQ(call_at(m, 0), (ToolCall{"a", "ls", j::object_value()}));
+    EXPECT_EQ(call_at(m, 1), (ToolCall{"b", "ls", j::object_value()}));
+    EXPECT_EQ(s::count_if(ev.begin(), ev.end(), [](const auto& e) { return s::holds_alternative<ToolCallStartEvent>(e); }), 2);
+}
+
+TEST(ChunkDecoder, MissingIdAndNameBecomeEmpty) {
+    DecoderHarness d;
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(0, "", "", "{}")})));
+    d.decoder.on_data(delta_chunk("{}", R"("tool_calls")"));
+    d.decoder.on_data("[DONE]");
+    vec<AssistantMessageEvent> ev = d.events();
+    ASSERT_GE(ev.size(), 2u);
+    EXPECT_EQ(ev[1], (AssistantMessageEvent{(ToolCallStartEvent{0, "", ""})}));
+}
+
+TEST(ChunkDecoder, TextThenToolCall) {
+    DecoderHarness d;
+    d.decoder.on_data(delta_chunk(R"({"content":"Let me look."})"));
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(0, "call_1", "ls", "{}")})));
+    d.decoder.on_data(delta_chunk("{}", R"("tool_calls")"));
+    d.decoder.on_data("[DONE]");
+    vec<AssistantMessageEvent> ev = d.events();
+    EXPECT_EQ(kinds(ev), (vec<str>{"start", "text_start", "text_delta", "text_end",
+                                   "toolcall_start", "toolcall_delta", "toolcall_end", "done"}));
+    EXPECT_EQ(terminal_message(ev).content,
+              (vec<AssistantContent>{TextContent{"Let me look."}, ToolCall{"call_1", "ls", j::object_value()}}));
+}
+
+TEST(ChunkDecoder, ToolCallsFinishReasonIsToolUse) {
+    DecoderHarness d;
+    d.decoder.on_data(delta_chunk(tool_calls_delta({tool_call_entry(0, "c", "ls", "{}")})));
+    d.decoder.on_data(delta_chunk("{}", R"("tool_calls")"));
+    d.decoder.on_data("[DONE]");
+    vec<AssistantMessageEvent> ev = d.events();
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(s::holds_alternative<DoneEvent>(ev.back())) << kind_name(ev.back());
+    EXPECT_EQ(s::get<DoneEvent>(ev.back()).reason, StopReason::toolUse);
+}
+
+// ---------------------------------------------------------------------------
+// Provider: synthetic tool-call streams
+// ---------------------------------------------------------------------------
+
+TEST(OpenAiCompletions, OpenAiSplitToolCallFixture) {
+    str bytes = read_fixture(FIXTURE_OPENAI_SPLIT);
+    ASSERT_FALSE(bytes.empty()) << "missing fixture " << FIXTURE_OPENAI_SPLIT;
+    Harness t;
+    t.transport->enqueue(h::FakeResponse::from_body(bytes));
+    vec<AssistantMessageEvent> ev = t.run();
+    EXPECT_EQ(collapsed_kinds(ev), (vec<str>{"start", "toolcall_start", "toolcall_delta", "toolcall_end", "done"}));
+    EXPECT_EQ(s::count_if(ev.begin(), ev.end(), [](const auto& e) { return s::holds_alternative<ToolCallDeltaEvent>(e); }), 11);
+    AssistantMessage m = terminal_message(ev);
+    EXPECT_EQ(m.stop_reason, StopReason::toolUse);
+    EXPECT_EQ(m.content, (vec<AssistantContent>{
+                             ToolCall{"call_abc123", "read", parse_or_die(R"({"path":"src/main.cpp","limit":20})")}}));
+    EXPECT_EQ(m.usage.input, 120);
+    EXPECT_EQ(m.usage.output, 22);
+}
+
+TEST(OpenAiCompletions, OpenAiSplitToolCallFixtureRandomSplits) {
+    str bytes = read_fixture(FIXTURE_OPENAI_SPLIT);
+    Harness whole;
+    whole.transport->enqueue(h::FakeResponse::from_body(bytes));
+    vec<AssistantMessageEvent> expected = whole.run();
+    ASSERT_FALSE(expected.empty());
+    for (uint32_t seed = 1; seed <= 20; ++seed) {
+        Harness split;
+        split.transport->enqueue(h::FakeResponse::split_randomly(bytes, seed, 23));
+        vec<AssistantMessageEvent> got = split.run();
+        EXPECT_EQ(kinds(got), kinds(expected)) << "seed " << seed;
+        EXPECT_EQ(terminal_message(got).content, terminal_message(expected).content) << "seed " << seed;
+    }
+}
+
+TEST(OpenAiCompletions, OllamaTwoToolCallsFixture) {
+    str bytes = read_fixture(FIXTURE_OLLAMA_TWO);
+    ASSERT_FALSE(bytes.empty()) << "missing fixture " << FIXTURE_OLLAMA_TWO;
+    Harness t;
+    t.transport->enqueue(h::FakeResponse::from_body(bytes));
+    vec<AssistantMessageEvent> ev = t.run();
+    EXPECT_EQ(kinds(ev), (vec<str>{"start", "thinking_start", "thinking_delta", "thinking_end",
+                                   "toolcall_start", "toolcall_delta", "toolcall_end",
+                                   "toolcall_start", "toolcall_delta", "toolcall_end", "done"}));
+    AssistantMessage m = terminal_message(ev);
+    EXPECT_EQ(m.stop_reason, StopReason::toolUse);
+    EXPECT_EQ(m.content, (vec<AssistantContent>{ThinkingContent{"Look first."},
+                                                ToolCall{"call_ls01", "ls", parse_or_die(R"({"path":"."})")},
+                                                ToolCall{"call_rd02", "read", parse_or_die(R"({"path":"README.md"})")}}));
+    EXPECT_EQ(m.usage.total_tokens, 340);
+}
+
+TEST(OpenAiCompletions, ToolsAreSentInTheRequestBody) {
+    Harness t;
+    t.transport->enqueue(h::FakeResponse::from_body(read_fixture(FIXTURE_OLLAMA_TWO)));
+    Context c = ask("look around");
+    c.tools = {ls_tool(), read_tool()};
+    t.run(c);
+    ASSERT_EQ(t.transport->requests().size(), 1u);
+    j::Value body = parse_or_die(t.transport->requests()[0].body);
+    const j::Value* tools = body.find("tools");
+    ASSERT_NE(tools, nullptr);
+    EXPECT_EQ(*tools, convert_tools({ls_tool(), read_tool()}));
 }

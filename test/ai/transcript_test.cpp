@@ -168,3 +168,44 @@ TEST(ResolveTranscript, KeepsSystemMessagesInPlaceOnlyWhenSupported) {
     EXPECT_EQ(resolve_transcript(t, false), collapse_system_messages(t));
     EXPECT_EQ(resolve_transcript(t, false).messages.size(), 3u);
 }
+
+// ===========================================================================
+// TODO(M5): get_tool_state_changes tests fail until it is implemented in
+// ai/transcript.cpp (see transcript.h).
+// ===========================================================================
+
+TEST(GetToolStateChanges, NoChangesIsEmpty) {
+    vec<Tool> tools = {tool("read"), tool("ls")};
+    EXPECT_EQ(get_tool_state_changes(tools, tools), ToolStateChanges{});
+    EXPECT_EQ(get_tool_state_changes({}, {}), ToolStateChanges{});
+}
+
+TEST(GetToolStateChanges, AddedInTargetOrder) {
+    ToolStateChanges c = get_tool_state_changes({tool("read")}, {tool("ls"), tool("read"), tool("bash")});
+    EXPECT_EQ(names(c.tools_added), (vec<str>{"ls", "bash"}));
+    EXPECT_TRUE(c.tools_removed.empty());
+}
+
+TEST(GetToolStateChanges, ChangedDefinitionCountsAsAdded) {
+    ToolStateChanges c = get_tool_state_changes({tool("read", "v1"), tool("ls")}, {tool("read", "v2"), tool("ls")});
+    ASSERT_EQ(c.tools_added.size(), 1u);
+    EXPECT_EQ(c.tools_added[0], tool("read", "v2"));
+    EXPECT_TRUE(c.tools_removed.empty());
+}
+
+TEST(GetToolStateChanges, RemovedInCurrentOrder) {
+    ToolStateChanges c = get_tool_state_changes({tool("bash"), tool("read"), tool("ls")}, {tool("read")});
+    EXPECT_TRUE(c.tools_added.empty());
+    EXPECT_EQ(c.tools_removed, (vec<ToolReference>{ToolReference{"bash"}, ToolReference{"ls"}}));
+}
+
+TEST(GetToolStateChanges, ReplayingTheChangesGivesTheTarget) {
+    vec<Tool> current = {tool("a"), tool("b", "v1"), tool("c")};
+    vec<Tool> target  = {tool("b", "v2"), tool("d")};
+    ToolStateChanges c = get_tool_state_changes(current, target);
+    vec<Message> m = {sys("", {}, current), sys("", {}, c.tools_added, c.tools_removed)};
+    vec<Tool> replayed = get_current_tools(m);
+    EXPECT_EQ(names(replayed), (vec<str>{"b", "d"}));
+    ASSERT_EQ(replayed.size(), 2u);
+    EXPECT_EQ(replayed[0].description, "v2");
+}

@@ -32,6 +32,17 @@ str format_model_list(const vec<ai::Model>& models, strv current_id) {
   return ret;
 }
 
+// TODO(M5): implement (see header).
+str format_tool_start(strv name, const json::Value& args) {
+  (void)name; (void)args;
+  return {};
+}
+
+str format_tool_end(strv name, const agent::ToolResult& result) {
+  (void)name; (void)result;
+  return {};
+}
+
 int run_repl_mode(
     ai::Provider& provider,
     const ai::Model& model,
@@ -43,6 +54,8 @@ int run_repl_mode(
     s::ostream& err,
     util::CancelToken cancel
 ){
+  // TODO(M5): when options.tools is set, run prompts through
+  // agent::run_agent_loop instead of print_reply (see header).
   vec<ai::Message> conversation;
   for (;;){
     out << options.prompt << s::flush;

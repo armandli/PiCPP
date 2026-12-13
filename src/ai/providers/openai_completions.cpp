@@ -146,7 +146,8 @@ json::Value convert_messages(const Model& model, const Context& context) {
         array.push_back(json::Value(obj));
       },
       [&array](const AssistantMessage& m){
-        // thinking is dropped; tool calls come in M5
+        // thinking is dropped
+        // TODO(M5): "tool_calls" (see header); keep messages that only have tool calls
         str text = text_of(m);
         if (text.empty()) return;
         json::Object obj;
@@ -154,7 +155,10 @@ json::Value convert_messages(const Model& model, const Context& context) {
         obj.set("content", json::Value(text));
         array.push_back(json::Value(obj));
       },
-      [&array](const ToolResultMessage&){/*TODO*/(void)array;},
+      [&array](const ToolResultMessage&){
+        // TODO(M5): {"role":"tool","content":...,"tool_call_id":...} (see header).
+        (void)array;
+      },
     }, ntcontext.messages[i]);
   }
   return json::Value(array);
@@ -177,8 +181,15 @@ json::Value build_request(const Model& model, const Context& context, const Stre
     obj.set(model.compat.max_tokens_field, json::Value(max_tokens));
   if (options.temperature.has_value())
     obj.set("temperature", json::Value(*options.temperature));
+  // TODO(M5): "tools" from the resolved transcript (see header).
 
   return json::Value(obj);
+}
+
+json::Value convert_tools(const vec<Tool>& tools) {
+  // TODO(M5): implement (see header).
+  (void)tools;
+  return json::array_value();
 }
 
 StopReason map_stop_reason(strv finish_reason) {
@@ -308,6 +319,7 @@ void ChunkDecoder::on_data(strv payload) {
   }
   if (const json::Value* val = (*delta_obj).find("content"); val != nullptr and (*val).is_string())
     mBuilder.text_delta(*(*val).as_string());
+  // TODO(M5): delta.tool_calls → toolcall_start / toolcall_delta (see header).
 }
 
 void ChunkDecoder::on_end() {

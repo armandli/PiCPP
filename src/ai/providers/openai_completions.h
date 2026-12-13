@@ -17,8 +17,8 @@
 
 // OpenAI chat-completions over SSE, as served by Ollama's /v1 endpoint
 // (Pi: ai/src/api/openai-completions.ts — buildParams, convertMessages, the
-// stream loop, mapStopReason; PiG: ai/openai.go).  Text + thinking only in M3;
-// tool calls and tool results arrive in M5.
+// stream loop, mapStopReason; PiG: ai/openai.go).  Text + thinking since M3;
+// tool calls and tool results in M5 (TODO(M5) items below).
 
 namespace pi::ai::providers {
 
@@ -74,8 +74,18 @@ s::expected<vec<Model>, str> list_models(
 //    "\n"), else an array of {"type":"text","text"} /
 //    {"type":"image_url","image_url":{"url":"data:<mime>;base64,<data>"}}
 //  - AssistantMessage: {"role":"assistant","content":text_of(message)}; thinking
-//    is dropped; skipped entirely if it has no text (tool calls come in M5)
-//  - ToolResultMessage: skipped for now (TODO(M5): {"role":"tool",...})
+//    is dropped.
+//    TODO(M5): with tool calls, "tool_calls" follows (after "content", which is
+//    left out when there is no text):
+//      [{"id":<id>,"type":"function",
+//        "function":{"name":<name>,"arguments":json::to_json(arguments)}}, ...]
+//    The message is skipped only when it has neither text nor tool calls.
+//  - TODO(M5): ToolResultMessage → {"role":"tool","content":<text>,
+//    "tool_call_id":<tool_call_id>} where <text> is its text blocks joined with
+//    "\n", or, when that is blank, "(see attached image)" if it has images,
+//    else "(no tool output)".  Images in tool results are not forwarded yet
+//    (Pi sends them as a follow-up user message for vision models: M16).
+//    Until M5 tool results are skipped.
 //
 // Built from the transcript, like Pi's convertMessages:
 //   TranscriptContext t = resolve_transcript(normalize_context(context),
@@ -92,7 +102,18 @@ json::Value convert_messages(const Model& model, const Context& context);
 //   "stream_options": {"include_usage": true}   (if compat.supports_usage_in_streaming)
 //   <compat.max_tokens_field>: options.max_tokens, else model.max_tokens (omitted if neither > 0)
 //   "temperature"                              (if options.temperature)
+//   TODO(M5): "tools": convert_tools(get_current_tools(<resolved transcript>))
+//     when that is non-empty; else "tools": [] when the conversation already
+//     has tool calls or tool results (Pi: hasToolHistory; some proxies reject
+//     tool history without a tools param); else omitted
 json::Value build_request(const Model& model, const Context& context, const StreamOptions& options);
+
+// TODO(M5): the "tools" array (Pi: convertTools):
+//   [{"type":"function","function":{"name":..,"description":..,"parameters":..}}, ...]
+// in the given order.  Pi adds "strict": false for servers that support strict
+// mode; Ollama doesn't, so it is never sent (an OpenAiCompat flag arrives with
+// more providers in M15).
+json::Value convert_tools(const vec<Tool>& tools);
 
 // finish_reason → StopReason (Pi: mapStopReason): "stop" → stop, "length" →
 // length, "tool_calls" / "function_call" → toolUse, anything else → error.
@@ -118,6 +139,19 @@ Usage parse_usage(const json::Value& usage);
 //    usage chunk (with empty "choices") arrives after it
 //  - "usage" (non-null) → set_usage(parse_usage(...))
 //  - the first chunk triggers builder.start() if not yet started
+//  - TODO(M5): choices[0].delta.tool_calls (after reasoning and content), each
+//    entry {"index":i,"id":..,"function":{"name":..,"arguments":".."}}:
+//      * the entry belongs to the call with the same "index" if it has one,
+//        else to the call with the same "id"; a new call otherwise
+//      * a new call → builder.toolcall_start(id, name) (OpenAI sends id and
+//        name only in a call's first entry; either may be missing: use "")
+//      * an entry for a call that isn't the builder's open block switches
+//        blocks: OpenAI never interleaves calls, so treat it as a new
+//        toolcall_start only if that call hasn't been started yet (a later
+//        entry for an *earlier* call is ignored; it would corrupt closed JSON)
+//      * non-empty function.arguments → builder.toolcall_delta(arguments)
+//    Ollama sends each call whole in one entry; OpenAI splits the arguments
+//    over many chunks.
 // on_end() is called when the HTTP body ends: if nothing finished the stream
 // yet, finish with the remembered finish_reason, or, without one,
 // fail(error, "stream ended without finish_reason").
@@ -131,6 +165,8 @@ private:
   StreamBuilder& mBuilder;
   opt<str>       mFinishReason;
   bool           mStarted;
+  // TODO(M5): tool-call bookkeeping for delta.tool_calls, e.g. the stream
+  // index and id of every call started so far, in order.
 };
 
 struct OpenAiCompletionsOptions {

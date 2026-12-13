@@ -1,13 +1,18 @@
 #include <modes/repl_mode.h>
 
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 #include <gtest/gtest.h>
 
+#include <agent/tool.h>
+#include <agent/tool_registry.h>
 #include <ai/providers/faux.h>
+#include <json/parse.h>
 #include <util/aliases.h>
 #include <util/cancel.h>
+#include <util/subscription.h>
 
 using namespace pi::modes;
 namespace ai = pi::ai;
@@ -291,4 +296,218 @@ TEST(Repl, AnswerTextCarriesIntoTheFollowUp) {
     ASSERT_EQ(p.calls().size(), 2u);
     ASSERT_EQ(p.calls()[1].messages.size(), 3u);
     EXPECT_EQ(assistant_text(p.calls()[1].messages[1]), "4");
+}
+
+// ===========================================================================
+// TODO(M5): tools in the REPL.  These fail until format_tool_start /
+// format_tool_end and the ReplOptions::tools path of run_repl_mode in
+// modes/repl_mode.cpp are implemented (and the agent loop they drive).
+// ===========================================================================
+
+namespace {
+namespace agent = pi::agent;
+namespace j = pi::json;
+using pi::ai::providers::FauxToolCall;
+
+agent::ToolResult text_result(str text, bool is_error = false) {
+    return agent::ToolResult{{ai::TextContent{s::move(text)}}, {}, is_error};
+}
+
+// A "read" tool that answers every call with `answer`, and counts calls.
+agent::AgentTool fake_read(str answer, int* calls = nullptr) {
+    agent::AgentTool t;
+    t.name = "read";
+    t.label = "read";
+    t.description = "Read a file";
+    t.parameters = *j::parse(R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})");
+    t.execute = [answer, calls](strv, const j::Value&, CancelToken, const agent::ToolUpdateFn&) {
+        if (calls) ++*calls;
+        return text_result(answer);
+    };
+    return t;
+}
+
+FauxResponse tool_call(str id, str name, strv args_json) {
+    FauxResponse r;
+    r.steps = {FauxToolCall{s::move(id), s::move(name), *j::parse(args_json)}};
+    return r;
+}
+
+ReplOptions quiet_with(const agent::ToolRegistry& tools) {
+    ReplOptions o = quiet();
+    o.tools = &tools;
+    return o;
+}
+}  // namespace
+
+TEST(FormatToolStart, NameAndCompactArgs) {
+    EXPECT_EQ(format_tool_start("read", *j::parse(R"({"path":"src/main.cpp","offset":2})")),
+              "→ read {\"path\":\"src/main.cpp\",\"offset\":2}\n");
+    EXPECT_EQ(format_tool_start("ls", j::object_value()), "→ ls {}\n");
+}
+
+TEST(FormatToolEnd, SingleLine) {
+    EXPECT_EQ(format_tool_end("read", text_result("hello")), "← read: hello\n");
+}
+
+TEST(FormatToolEnd, MoreLinesAreCounted) {
+    EXPECT_EQ(format_tool_end("read", text_result("line1\nline2\nline3")), "← read: line1 (+2 more lines)\n");
+}
+
+TEST(FormatToolEnd, TextBlocksJoinWithNewline) {
+    agent::ToolResult r{{ai::TextContent{"a"}, ai::TextContent{"b"}}, {}, false};
+    EXPECT_EQ(format_tool_end("x", r), "← x: a (+1 more lines)\n");
+}
+
+TEST(FormatToolEnd, ErrorVariant) {
+    EXPECT_EQ(format_tool_end("read", text_result("boom", true)), "← read error: boom\n");
+}
+
+TEST(FormatToolEnd, NoTextIsNoOutput) {
+    EXPECT_EQ(format_tool_end("ls", agent::ToolResult{}), "← ls: (no output)\n");
+    agent::ToolResult image_only{{ai::ImageContent{"AAAA", "image/png"}}, {}, false};
+    EXPECT_EQ(format_tool_end("read", image_only), "← read: (no output)\n");
+}
+
+TEST(FormatToolEnd, ImagesAreSkipped) {
+    agent::ToolResult r{{ai::ImageContent{"AAAA", "image/png"}, ai::TextContent{"ok"}}, {}, false};
+    EXPECT_EQ(format_tool_end("read", r), "← read: ok\n");
+}
+
+TEST(FormatToolEnd, LongLineIsCutAt80CodePoints) {
+    str line;
+    for (int i = 0; i < 100; ++i) line += "é";
+    str cut;
+    for (int i = 0; i < 80; ++i) cut += "é";
+    EXPECT_EQ(format_tool_end("read", text_result(line)), "← read: " + cut + "…\n");
+    str exact;
+    for (int i = 0; i < 80; ++i) exact += "x";
+    EXPECT_EQ(format_tool_end("read", text_result(exact)), "← read: " + exact + "\n");
+}
+
+TEST(FormatToolEnd, CutLineStillCountsMoreLines) {
+    EXPECT_EQ(format_tool_end("read", text_result(str(90, 'x') + "\nnext")),
+              "← read: " + str(80, 'x') + "… (+1 more lines)\n");
+}
+
+TEST(ReplWithTools, ToolCallThenAnswer) {
+    FauxProvider p;
+    agent::ToolRegistry tools;
+    int calls = 0;
+    pi::util::Subscription sub = tools.add(fake_read("hi there", &calls));
+    p.enqueue(tool_call("call_1", "read", R"({"path":"a.txt"})"));
+    p.enqueue(FauxResponse::text("It says hi."));
+    ReplRun r = repl(p, "what's in a.txt?\n", quiet_with(tools));
+    EXPECT_EQ(r.code, 0);
+    EXPECT_EQ(calls, 1);
+    EXPECT_NE(r.err.find("→ read {\"path\":\"a.txt\"}\n"), str::npos) << r.err;
+    EXPECT_NE(r.err.find("← read: hi there\n"), str::npos) << r.err;
+    EXPECT_NE(r.out.find("It says hi."), str::npos) << r.out;
+    EXPECT_EQ(r.out.find("→"), str::npos) << "tool lines belong on err: " << r.out;
+}
+
+TEST(ReplWithTools, SecondRequestCarriesTheToolCallAndResult) {
+    FauxProvider p;
+    agent::ToolRegistry tools;
+    pi::util::Subscription sub = tools.add(fake_read("file text"));
+    p.enqueue(tool_call("call_1", "read", R"({"path":"a.txt"})"));
+    p.enqueue(FauxResponse::text("done"));
+    repl(p, "read a.txt\n", quiet_with(tools));
+    ASSERT_EQ(p.calls().size(), 2u);
+    const vec<ai::Message>& m = p.calls()[1].messages;
+    const ai::AssistantMessage* call_msg = nullptr;
+    const ai::ToolResultMessage* result = nullptr;
+    for (const ai::Message& msg : m) {
+        if (auto* a = s::get_if<ai::AssistantMessage>(&msg)) call_msg = a;
+        if (auto* t = s::get_if<ai::ToolResultMessage>(&msg)) result = t;
+    }
+    ASSERT_NE(call_msg, nullptr);
+    ASSERT_EQ(call_msg->content.size(), 1u);
+    const ai::ToolCall* tc = s::get_if<ai::ToolCall>(&call_msg->content[0]);
+    ASSERT_NE(tc, nullptr);
+    EXPECT_EQ(tc->id, "call_1");
+    EXPECT_EQ(tc->name, "read");
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(result->tool_call_id, "call_1");
+    EXPECT_EQ(result->tool_name, "read");
+    EXPECT_FALSE(result->is_error);
+    ASSERT_EQ(result->content.size(), 1u);
+    EXPECT_EQ(s::get<ai::TextContent>(result->content[0]).text, "file text");
+    ASSERT_FALSE(m.empty());
+    EXPECT_TRUE(s::holds_alternative<ai::ToolResultMessage>(m.back())) << "the tool result is the last message";
+}
+
+TEST(ReplWithTools, ToolErrorIsShownAndTheLoopContinues) {
+    FauxProvider p;
+    agent::ToolRegistry tools;
+    agent::AgentTool t = fake_read("unused");
+    t.execute = [](strv, const j::Value&, CancelToken, const agent::ToolUpdateFn&) -> agent::ToolResult {
+        throw s::runtime_error("boom");
+    };
+    pi::util::Subscription sub = tools.add(t);
+    p.enqueue(tool_call("call_1", "read", R"({"path":"a.txt"})"));
+    p.enqueue(FauxResponse::text("sorry"));
+    ReplRun r = repl(p, "read a.txt\n", quiet_with(tools));
+    EXPECT_EQ(r.code, 0);
+    EXPECT_NE(r.err.find("← read error: boom\n"), str::npos) << r.err;
+    EXPECT_NE(r.out.find("sorry"), str::npos) << r.out;
+}
+
+TEST(ReplWithTools, SystemPromptLeadsTheTranscript) {
+    FauxProvider p;
+    agent::ToolRegistry tools;
+    p.enqueue(FauxResponse::text("a1"));
+    repl(p, "q1\n", quiet_with(tools), "be brief");
+    ASSERT_EQ(p.calls().size(), 1u);
+    const vec<ai::Message>& m = p.calls()[0].messages;
+    ASSERT_EQ(m.size(), 2u);
+    const ai::SystemMessage* sys = s::get_if<ai::SystemMessage>(&m[0]);
+    ASSERT_NE(sys, nullptr);
+    EXPECT_EQ(sys->content, "be brief");
+    EXPECT_EQ(user_text(m[1]), "q1");
+}
+
+TEST(ReplWithTools, ClearKeepsOnlyTheLeadingSystemMessage) {
+    FauxProvider p;
+    agent::ToolRegistry tools;
+    p.enqueue(FauxResponse::text("a1"));
+    p.enqueue(FauxResponse::text("a2"));
+    ReplRun r = repl(p, "q1\n/clear\nq2\n", quiet_with(tools), "be brief");
+    EXPECT_EQ(r.code, 0);
+    EXPECT_NE(r.err.find("context cleared\n"), str::npos) << r.err;
+    ASSERT_EQ(p.calls().size(), 2u);
+    const vec<ai::Message>& m = p.calls()[1].messages;
+    ASSERT_EQ(m.size(), 2u);
+    const ai::SystemMessage* sys = s::get_if<ai::SystemMessage>(&m[0]);
+    ASSERT_NE(sys, nullptr);
+    EXPECT_EQ(sys->content, "be brief");
+    EXPECT_EQ(user_text(m[1]), "q2");
+}
+
+TEST(ReplWithTools, FollowUpSeesThePreviousTurn) {
+    FauxProvider p;
+    agent::ToolRegistry tools;
+    p.enqueue(FauxResponse::text("Paris"));
+    p.enqueue(FauxResponse::text("2 million"));
+    repl(p, "capital of France?\nits population?\n", quiet_with(tools));
+    ASSERT_EQ(p.calls().size(), 2u);
+    const vec<ai::Message>& m = p.calls()[1].messages;
+    ASSERT_EQ(m.size(), 3u);
+    EXPECT_EQ(user_text(m[0]), "capital of France?");
+    EXPECT_EQ(assistant_text(m[1]), "Paris");
+    EXPECT_EQ(user_text(m[2]), "its population?");
+}
+
+TEST(ReplWithTools, FailedTurnIsDroppedFromTheHistory) {
+    FauxProvider p;
+    agent::ToolRegistry tools;
+    p.enqueue(failing("server down"));
+    p.enqueue(FauxResponse::text("ok"));
+    ReplRun r = repl(p, "q1\nq2\n", quiet_with(tools));
+    EXPECT_EQ(r.code, 0);
+    EXPECT_NE(r.err.find("error: server down"), str::npos) << r.err;
+    ASSERT_EQ(p.calls().size(), 2u);
+    const vec<ai::Message>& m = p.calls()[1].messages;
+    ASSERT_EQ(m.size(), 1u);
+    EXPECT_EQ(user_text(m[0]), "q2");
 }

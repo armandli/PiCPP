@@ -177,23 +177,44 @@ TEST(StreamBuilder, ToolCallDeltaWithoutOpenCallIsIgnored) {
     EXPECT_EQ(kinds(f.events()), (vec<str>{"start", "text_start", "text_delta", "text_end", "done"}));
 }
 
-TEST(StreamBuilder, InvalidToolArgumentsTurnFinishIntoError) {
+// ---------------------------------------------------------------------------
+// TODO(M5): Pi v1.5.0 keeps tool calls with malformed arguments (arguments {} +
+// arguments_error, json::parse_tool_call_arguments) instead of failing the
+// stream, and shows partially parsed arguments while they stream.  These
+// replace the M3 tests InvalidToolArgumentsTurnFinishIntoError,
+// NonObjectToolArgumentsAreAnError, InvalidToolArgumentsFailWhenALaterBlockClosesThem
+// and NullToolArgumentsAreEmptyObject, and fail until stream_builder.cpp follows
+// the new contract.
+// ---------------------------------------------------------------------------
+
+namespace {
+const ToolCall& only_call(const StreamBuilder& b, s::size_t index = 0) {
+    return s::get<ToolCall>(b.message().content.at(index));
+}
+}  // namespace
+
+TEST(StreamBuilder, InvalidToolArgumentsKeepTheCallWithAnError) {
     Fixture f;
     f.builder.start();
     f.builder.toolcall_start("c", "read");
     f.builder.toolcall_delta(R"({"path":)");
     f.builder.finish(StopReason::toolUse);
     vec<AssistantMessageEvent> ev = f.events();
+    EXPECT_EQ(kinds(ev), (vec<str>{"start", "toolcall_start", "toolcall_delta", "toolcall_end", "done"}));
     ASSERT_FALSE(ev.empty());
-    ASSERT_TRUE(s::holds_alternative<ErrorEvent>(ev.back())) << kind_name(ev.back());
-    const ErrorEvent& e = s::get<ErrorEvent>(ev.back());
-    EXPECT_EQ(e.reason, StopReason::error);
-    EXPECT_NE(e.message.error_message.find("invalid tool call arguments"), str::npos) << e.message.error_message;
-    EXPECT_NE(e.message.error_message.find("read"), str::npos) << e.message.error_message;
+    ASSERT_TRUE(s::holds_alternative<DoneEvent>(ev.back())) << kind_name(ev.back());
+    EXPECT_EQ(s::get<DoneEvent>(ev.back()).reason, StopReason::toolUse);
+    const ToolCall& c = only_call(f.builder);
+    EXPECT_EQ(c.arguments, j::object_value());
+    EXPECT_FALSE(c.arguments_error.empty());
+    EXPECT_TRUE(c.arguments_error.ends_with("\n\nReceived arguments:\n{\"path\":")) << c.arguments_error;
+    ASSERT_GE(ev.size(), 4u);
+    ASSERT_TRUE(s::holds_alternative<ToolCallEndEvent>(ev[3]));
+    EXPECT_EQ(s::get<ToolCallEndEvent>(ev[3]).tool_call, c);
 }
 
-TEST(StreamBuilder, NonObjectToolArgumentsAreAnError) {
-    for (strv arguments : {R"([1,2])", R"("text")", "3"}) {
+TEST(StreamBuilder, NonObjectToolArgumentsKeepTheCallWithAnError) {
+    for (strv arguments : {R"([1,2])", R"("text")", "3", "null"}) {
         Fixture f;
         f.builder.start();
         f.builder.toolcall_start("c", "read");
@@ -201,24 +222,77 @@ TEST(StreamBuilder, NonObjectToolArgumentsAreAnError) {
         f.builder.finish(StopReason::toolUse);
         vec<AssistantMessageEvent> ev = f.events();
         ASSERT_FALSE(ev.empty());
-        ASSERT_TRUE(s::holds_alternative<ErrorEvent>(ev.back())) << arguments;
-        const ErrorEvent& e = s::get<ErrorEvent>(ev.back());
-        EXPECT_EQ(e.reason, StopReason::error) << arguments;
-        EXPECT_NE(e.message.error_message.find("invalid tool call arguments for read"), str::npos)
-            << e.message.error_message;
+        EXPECT_EQ(kind_name(ev.back()), "done") << arguments;
+        ASSERT_EQ(f.builder.message().content.size(), 1u) << arguments;
+        const ToolCall& c = only_call(f.builder);
+        EXPECT_EQ(c.arguments, j::object_value()) << arguments;
+        EXPECT_EQ(c.arguments_error, "Tool arguments must be a JSON object\n\nReceived arguments:\n" + str(arguments));
     }
 }
 
-TEST(StreamBuilder, InvalidToolArgumentsFailWhenALaterBlockClosesThem) {
+TEST(StreamBuilder, InvalidArgumentsClosedByALaterBlockKeepBothCalls) {
     Fixture f;
     f.builder.start();
     f.builder.toolcall_start("a", "rm");
     f.builder.toolcall_delta(R"({"path":)");
     f.builder.toolcall_start("b", "ls");
     f.builder.finish(StopReason::toolUse);
-    EXPECT_EQ(kinds(f.events()), (vec<str>{"start", "toolcall_start", "toolcall_delta", "error"}));
-    EXPECT_EQ(f.builder.message().stop_reason, StopReason::error);
-    EXPECT_EQ(f.builder.message().content.size(), 1u);
+    EXPECT_EQ(kinds(f.events()),
+              (vec<str>{"start", "toolcall_start", "toolcall_delta", "toolcall_end", "toolcall_start", "toolcall_end", "done"}));
+    EXPECT_EQ(f.builder.message().stop_reason, StopReason::toolUse);
+    ASSERT_EQ(f.builder.message().content.size(), 2u);
+    EXPECT_FALSE(only_call(f.builder, 0).arguments_error.empty());
+    EXPECT_EQ(only_call(f.builder, 1), (ToolCall{"b", "ls", j::object_value()}));
+}
+
+TEST(StreamBuilder, ValidArgumentsHaveNoError) {
+    Fixture f;
+    f.builder.start();
+    f.builder.toolcall_start("c", "read");
+    f.builder.toolcall_delta(R"({"path":"a.txt"})");
+    f.builder.finish(StopReason::toolUse);
+    EXPECT_EQ(only_call(f.builder).arguments_error, "");
+}
+
+TEST(StreamBuilder, RawControlCharactersInStringsAreRepaired) {
+    // A literal newline inside a JSON string is invalid JSON; Pi's repairJson escapes it.
+    Fixture f;
+    f.builder.start();
+    f.builder.toolcall_start("c", "write");
+    f.builder.toolcall_delta("{\"content\":\"a\nb\"}");
+    f.builder.finish(StopReason::toolUse);
+    const ToolCall& c = only_call(f.builder);
+    EXPECT_EQ(c.arguments_error, "");
+    EXPECT_EQ(c.arguments, *j::parse(R"({"content":"a\nb"})"));
+}
+
+TEST(StreamBuilder, PartialArgumentsAreVisibleWhileStreaming) {
+    Fixture f;
+    f.builder.start();
+    f.builder.toolcall_start("c", "read");
+    f.builder.toolcall_delta(R"({"pa)");
+    EXPECT_EQ(only_call(f.builder).arguments, j::object_value()) << "an unfinished key is dropped";
+    f.builder.toolcall_delta(R"(th":"src/ma)");
+    EXPECT_EQ(only_call(f.builder).arguments, *j::parse(R"({"path":"src/ma"})"));
+    f.builder.toolcall_delta(R"(in.cpp","limit":2)");
+    EXPECT_EQ(only_call(f.builder).arguments, *j::parse(R"({"path":"src/main.cpp","limit":2})"));
+    f.builder.toolcall_delta("0}");
+    EXPECT_EQ(only_call(f.builder).arguments, *j::parse(R"({"path":"src/main.cpp","limit":20})"));
+    f.builder.finish(StopReason::toolUse);
+    EXPECT_EQ(only_call(f.builder).arguments, *j::parse(R"({"path":"src/main.cpp","limit":20})"));
+}
+
+TEST(StreamBuilder, PartialArgumentsDontChangeTheDeltaEvents) {
+    Fixture f;
+    f.builder.start();
+    f.builder.toolcall_start("c", "read");
+    f.builder.toolcall_delta(R"({"path":"x)");
+    f.builder.toolcall_delta(R"("})");
+    f.builder.finish(StopReason::toolUse);
+    vec<AssistantMessageEvent> ev = f.events();
+    ASSERT_GE(ev.size(), 4u);
+    EXPECT_EQ(ev[2], (AssistantMessageEvent{(ToolCallDeltaEvent{0, R"({"path":"x)"})}));
+    EXPECT_EQ(ev[3], (AssistantMessageEvent{(ToolCallDeltaEvent{0, R"("})"})}));
 }
 
 TEST(StreamBuilder, BlankToolArgumentsAreEmptyObject) {
@@ -226,18 +300,6 @@ TEST(StreamBuilder, BlankToolArgumentsAreEmptyObject) {
     f.builder.start();
     f.builder.toolcall_start("c", "ls");
     f.builder.toolcall_delta(" \n");
-    f.builder.finish(StopReason::toolUse);
-    vec<AssistantMessageEvent> ev = f.events();
-    ASSERT_FALSE(ev.empty());
-    EXPECT_EQ(kind_name(ev.back()), "done");
-    EXPECT_EQ(f.builder.message().content, (vec<AssistantContent>{ToolCall{"c", "ls", j::object_value()}}));
-}
-
-TEST(StreamBuilder, NullToolArgumentsAreEmptyObject) {
-    Fixture f;
-    f.builder.start();
-    f.builder.toolcall_start("c", "ls");
-    f.builder.toolcall_delta("null");
     f.builder.finish(StopReason::toolUse);
     vec<AssistantMessageEvent> ev = f.events();
     ASSERT_FALSE(ev.empty());

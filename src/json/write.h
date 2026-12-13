@@ -18,6 +18,15 @@ namespace pi::json {
 // null, matching JavaScript's JSON.stringify.
 str to_json(const Value& v);
 
+// JSON.stringify(v, null, indent): the same escaping and number rules as
+// to_json, with each array element / object member on its own line, indented
+// `indent` spaces per level, and ": " after keys.  Empty arrays / objects stay
+// "[]" / "{}".  Used for "Received arguments:" in validation errors.
+//
+// TODO(M5): stub in write.cpp (returns to_json(v)); tested in
+// test/json/write_pretty_test.cpp.
+str to_json_pretty(const Value& v, int indent = 2);
+
 }  // namespace pi::json
 
 #endif  // JSON_WRITE_H

@@ -27,12 +27,16 @@ namespace pi::ai {
 //  - empty deltas are ignored entirely: no event, no block (Ollama sends
 //    "content":"" next to every reasoning delta)
 //  - toolcall_start always opens a new block; toolcall_delta appends arguments
-//    JSON text to the current tool-call block (ignored if none is open);
-//    closing a tool-call block parses the accumulated text with json::parse
-//    (blank text or null → {}) and pushes ToolCallEndEvent with the parsed ToolCall.
-//    Arguments that don't parse or aren't a JSON object become
-//    fail(error, "invalid tool call arguments for <name>: ...") as soon as the
-//    block closes, whichever call closed it
+//    JSON text to the current tool-call block (ignored if none is open)
+//  - TODO(M5): after each toolcall_delta, the open block's ToolCall::arguments
+//    is json::parse_streaming_json(text so far), so message() shows the
+//    arguments while they stream (Pi updates `partial` the same way)
+//  - TODO(M5): closing a tool-call block uses json::parse_tool_call_arguments
+//    (Pi v1.5.0) and never fails the stream: the ToolCall gets its arguments,
+//    or {} plus arguments_error, and ToolCallEndEvent is pushed either way.
+//    (M3 behaviour, still implemented: blank text or null → {}, anything
+//    unparsable or non-object → fail(error, "invalid tool call arguments for
+//    <name>: ...").  Pi v1.5.0 reports null as an arguments_error too.)
 //  - finish(reason) closes the open block, stamps stop_reason, pushes DoneEvent.
 //    Precondition: reason is stop, length or toolUse; error / aborted are routed
 //    to fail() with the message "stream finished with reason <reason>".

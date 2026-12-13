@@ -353,6 +353,35 @@ the difference between a chatbot and an agent.
 
 **Goal:** the model can call `read` and `ls`, see the results, and keep going until it answers.
 
+**Stubs:** every item below has its API in a header with the contract written out, a stub `.cpp` that compiles,
+and failing tests to implement against. `grep -rn "TODO(M5)" src test` lists them all. Where a test and a header
+disagree, the header (checked against Pi v1.5.0) wins.
+
+| Area | Header(s) | Tests |
+|------|-----------|-------|
+| RAII registrations | `util/subscription.h` | `test/util/subscription_test.cpp` |
+| Paths | `util/paths.h` | `test/util/paths_test.cpp` |
+| Lenient JSON | `json/partial.h`, `json/write.h` (`to_json_pretty`) | `test/json/{partial,write_pretty}_test.cpp` |
+| Schema + coercion | `json/schema.h`, `ai/validation.h` | `test/json/schema_test.cpp`, `test/ai/validation_test.cpp` |
+| Provider tool calls | `ai/providers/openai_completions.h`, `ai/stream_builder.h`, `ai/types.h` | `test/ai/{openai_completions,stream_builder,types}_test.cpp` |
+| Partial messages, tool diffs | `ai/events.h` (`MessageAccumulator`), `ai/transcript.h` (`get_tool_state_changes`) | `test/ai/{events,transcript}_test.cpp` |
+| Agent | `agent/{tool,context,events,tool_registry,hooks,loop}.h` | `test/agent/*_test.cpp` |
+| Tools | `tools/{truncate,read,ls}.h` | `test/tools/*_test.cpp` |
+| REPL with tools | `modes/repl_mode.h`, `modes/dispatch.cpp` | `test/modes/repl_mode_test.cpp` |
+
+### Pi v1.5.0 details the stubs pick up
+- [ ] `ToolCall::arguments_error` (`argumentsError`): malformed arguments no longer fail the stream. The call keeps
+      `{}` plus the error, and validation reports it to the model (`parseToolCallArguments`, `repairJson`). This
+      replaces M3's "invalid tool call arguments" stream failure
+- [ ] `ToolResultMessage::details`: the tool's structured result for the UI, never sent to the model
+- [ ] Tools travel **in the transcript**: before each request the loop declares the difference between the
+      registry and the transcript's tools as a `SystemMessage` (`declareToolChanges`, `getToolStateChanges`)
+- [ ] `ai::MessageAccumulator`: rebuilds the partial message that Pi's events carry as `partial`, for
+      `message_update`
+- [ ] `AgentTool::prepare_arguments`: a shim that runs before validation. M6's `edit` uses it for legacy shapes
+- [ ] Deferred to M8: parallel tool execution (Pi's default), steering/follow-up queues, `finishTurn`,
+      `prepareRequest`, `terminate`, `agentLoopContinue`
+
 ### Tool calls through the provider
 - [ ] `Tool{name, description, parameters: Value /*JSON schema*/}` sent as
       `tools: [{type:"function", function:{name, description, parameters}}]`
@@ -417,9 +446,9 @@ the difference between a chatbot and an agent.
 - [ ] Tests: temp-dir fixtures for each notice/limit branch
 
 **Read:** `pi:agent/src/agent-loop.ts`, `pi:agent/src/types.ts`, `pi:ai/src/utils/json-parse.ts`,
-`pi:ai/src/utils/validation.ts`, `pi:schema/src/{validator,coerce}.ts`,
-`pi:coding-agent/src/core/tools/{read,ls,truncate}.ts`, `pig:agent/tool_execution.go`,
-`pig:ai/validate_arguments.go`.
+`pi:ai/src/utils/validation.ts`, `pi:schema/src/{validator,coerce,explain}.ts`,
+`pi:coding-agent/src/core/tools/{read,ls,truncate,path-utils}.ts`, `pi:coding-agent/src/utils/paths.ts`,
+`pig:agent/tool_execution.go`, `pig:ai/validate_arguments.go`.
 
 **Demo:** REPL with tools → "What does src/main.cpp do? Look at the file." Watch it call `ls`, then `read`,
 then answer. Print each tool call and result in the REPL so you can see the loop.

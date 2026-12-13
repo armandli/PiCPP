@@ -101,6 +101,35 @@ using AssistantMessageEvent = s::variant<
     ToolCallStartEvent, ToolCallDeltaEvent, ToolCallEndEvent,
     DoneEvent, ErrorEvent>;
 
+// Rebuilds the partial AssistantMessage from the event sequence, for consumers
+// that need what Pi's events carry as `partial` (the agent loop's
+// message_update, the TUI).  Events here don't carry it, see above.
+//
+//  - starts from `initial` (api / provider / model filled in by the caller;
+//    content empty; stop_reason pending)
+//  - *_start pushes an empty block at content_index (TextContent{""},
+//    ThinkingContent{""}, ToolCall{id, name, {}})
+//  - text / thinking delta appends to that block; *_end sets the block's full
+//    text from the event
+//  - toolcall_delta appends to the call's raw arguments text and sets
+//    arguments = json::parse_streaming_json(text so far)
+//  - toolcall_end replaces the block with the event's ToolCall
+//  - DoneEvent / ErrorEvent replace the whole message with the event's message
+//  - an event whose content_index doesn't name an existing block of the right
+//    kind (or, for *_start, isn't content.size()) is ignored
+//
+// TODO(M5): stub in events.cpp; tested in test/ai/events_test.cpp.
+struct MessageAccumulator {
+  explicit MessageAccumulator(AssistantMessage initial);
+
+  void apply(const AssistantMessageEvent& event);
+  const AssistantMessage& message() const;
+
+private:
+  AssistantMessage mMessage;
+  vec<str>         mToolArgs;  // raw arguments text per content index (tool calls only)
+};
+
 // True for DoneEvent and ErrorEvent.
 bool is_terminal(const AssistantMessageEvent& event);
 

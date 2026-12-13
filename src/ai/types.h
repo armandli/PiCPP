@@ -47,10 +47,17 @@ struct ImageContent {
 
 // {"type":"toolCall","id":"call_1","name":"read","arguments":{...}}
 // Produced by the model; executed by the agent loop in M5.
+//
+// Pi v1.5.0 keeps a call whose arguments text was malformed instead of failing
+// the stream: arguments is {} and arguments_error says what was wrong
+// (json::parse_tool_call_arguments).  The agent loop turns it into an error
+// tool result so the model can retry.  JSON: "argumentsError", omitted when
+// empty.  TODO(M5): encode / decode it (types.cpp).
 struct ToolCall {
   str         id;
   str         name;
   json::Value arguments = json::object_value();
+  str         arguments_error = {};  // JSON: "argumentsError"
 
   bool operator==(const ToolCall&) const = default;
 };
@@ -127,13 +134,17 @@ struct AssistantMessage {
 };
 
 // {"role":"toolResult","toolCallId":"...","toolName":"...","content":[...],
-//  "isError":false,"timestamp":<ms>}
+//  "details":{...},"isError":false,"timestamp":<ms>}
+// `details` is the tool's structured result for the UI (a diff, truncation
+// info); never sent to the model.  JSON null = absent: "details" is omitted
+// from JSON when null.  TODO(M5): encode / decode it (types.cpp).
 struct ToolResultMessage {
   str              tool_call_id;  // JSON: "toolCallId"
   str              tool_name;     // JSON: "toolName"
   vec<UserContent> content;
   bool             is_error = false;  // JSON: "isError"
   int64_t          timestamp = 0;
+  json::Value      details = {};      // after timestamp so existing aggregate inits keep working
 
   bool operator==(const ToolResultMessage&) const = default;
 };

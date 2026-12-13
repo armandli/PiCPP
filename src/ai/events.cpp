@@ -26,4 +26,17 @@ strv event_type(const AssistantMessageEvent& event) {
   }, event);
 }
 
+// TODO(M5): implement MessageAccumulator (see header).
+
+MessageAccumulator::MessageAccumulator(AssistantMessage initial)
+  : mMessage(s::move(initial)) {}
+
+void MessageAccumulator::apply(const AssistantMessageEvent& event) {
+  (void)event;
+}
+
+const AssistantMessage& MessageAccumulator::message() const {
+  return mMessage;
+}
+
 }  // namespace pi::ai

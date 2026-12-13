@@ -70,6 +70,9 @@ int dispatch(
     return run_print_mode(*provider, *model, context, so, po, out, err, cancel);
   }
 
+  // TODO(M5): register tools::make_read_tool / make_ls_tool (cwd =
+  // s::filesystem::current_path()) into an agent::ToolRegistry, keep the
+  // Subscriptions alive for the session, and pass it as ReplOptions::tools.
   ReplOptions ro{.show_thinking = args.show_thinking};
   return run_repl_mode(*provider, *model, args.system_prompt, so, ro, in, out, err, cancel);
 }
