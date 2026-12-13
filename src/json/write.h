@@ -19,7 +19,8 @@ namespace pi::json {
 str to_json(const Value& v);
 
 // JSON.stringify(v, null, indent): the same escaping and number rules as
-// to_json, with each array element / object member on its own line, indented
+// to_json (so integral doubles keep ".0", unlike JSON.stringify: a documented
+// divergence), with each array element / object member on its own line, indented
 // `indent` spaces per level, and ": " after keys.  Empty arrays / objects stay
 // "[]" / "{}".  Used for "Received arguments:" in validation errors.
 //

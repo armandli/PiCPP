@@ -110,7 +110,7 @@ themes still work unchanged: those are Markdown and JSON, not code.
 - The TypeScript extension runtime (`core/extensions/{loader,jiti-loader,jiti-static-loader,virtual-modules}.ts`)
   and `npm:` package sources; see above.
 
-M19 logs each of these as a documented divergence.
+Each of these is listed in `docs/divergences.md`.
 
 ### 0.4 TypeScript → C++ idioms
 
@@ -152,6 +152,8 @@ M19 logs each of these as a documented divergence.
 - A module is an INTERFACE target until its first `.cpp` exists. After adding one, just re-run `make`.
 - Tests: `test/<module>/<thing>_test.cpp` (picked up automatically).
 - Keep Pi's names (`StopReason::toolUse`, `tool_execution_start`, ...) so you can grep the reference.
+- When behaviour deliberately differs from Pi, say so in the header comment (with the word "divergence") and
+  add a row to `docs/divergences.md`. Gaps a later milestone closes are `TODO(Mx)` markers instead.
 
 ### 0.7 Ollama notes
 
@@ -770,7 +772,7 @@ dropping the start of the conversation.
       `rg --json --line-number --color=never --hidden`; lines cut at 500 chars
 - [ ] `tools/find {pattern, path?, limit?=1000}` via `fd --glob --color=never --hidden`
 - [ ] Getting `rg`/`fd`: Pi downloads them when they're missing (`utils/tools-manager.ts`). Port that, or require
-      them on `PATH` and log the divergence (M19)
+      them on `PATH` and log the divergence in `docs/divergences.md`
 - [ ] `defaultTools` setting (`+grep`, `-bash`) and the read-only tool set
 - [ ] `coding/skills`: discover `skills/**/SKILL.md` (frontmatter `name`, `description`) and list them in the
       system prompt's `skills` section as `<available_skills>`, with a hint naming the tool that reads them (`read`,
@@ -818,7 +820,7 @@ dropping the start of the conversation.
 
 - [ ] `ai/providers/ollama_native`: `POST /api/chat` with NDJSON streaming (`http/ndjson`), `options.num_ctx`
       from the model's `contextWindow`, `think`, native `tool_calls`. This is a **deliberate deviation** from
-      Pi; document why (context length control)
+      Pi; log it in `docs/divergences.md` (context length control)
 - [ ] `ai/transform`: cross-provider replay — drop or convert foreign thinking blocks, synthesize
       `"No result provided"` results for orphaned tool calls, skip errored/aborted assistant messages
 - [ ] `ai/providers/anthropic_messages` (SSE, content blocks, thinking signatures, cache control)
@@ -929,7 +931,7 @@ scope (§0.3).
   - every handler gets the turn's `util::CancelToken`; cancellation is cooperative
 - [ ] `/reload`: drop every extension's registrations and call `pi_extension_register` again on a fresh
       `ExtensionApi`, so in-memory state resets as Pi's does. To pick up a **rebuilt** library, copy it to a
-      unique temporary path and `dlopen` the copy (the old one stays mapped). Log this as a divergence: code reload
+      unique temporary path and `dlopen` the copy (the old one stays mapped). Log this in `docs/divergences.md`: code reload
       is for development
 - [ ] RPC `extension_ui_request` / `extension_ui_response` (`docs/rpc-extension-ui.md`), so `ui()` works in
       `--mode rpc`; with no UI at all (`-p`, json mode), `has_ui()` is false and `ui()` calls fail fast
@@ -1103,8 +1105,8 @@ clangd errors back into each edit and `permissions` stops a `git push --force`.
 - [ ] Golden outputs taken from Pi itself: system prompt text, every tool's output on shared fixtures, `--help`,
       the settings and keybinding tables
 - [ ] Session files work both ways: Pi resumes a PiCPP session and PiCPP resumes a Pi one
-- [ ] `docs/divergences.md`: every intentional difference, with its reason (native C++ extensions, Ollama native
-      API, how `rg`/`fd` are found, extension code reload, everything §0.3 doesn't port)
+- [ ] Audit `docs/divergences.md` (kept up to date since M5, §0.6): every intentional difference has a row with
+      its reason, nothing in *Planned* is left over, and the parity suite excuses exactly those rows
 - [ ] `docs/port_map.md`: every Pi v1.5.0 source file → its PiCPP file or "not ported" (model:
       `pig:docs/parity/PORT_MAP.md`, `pig:test/parity/coverage.md`)
 - [ ] Bump procedure: diff Pi's changelog to the next tag, add the new work to this file, re-pin both references

@@ -49,8 +49,8 @@ LsArgs parse_ls_args(const json::Value& args);
 //    unreadable → "Cannot read directory: <reason>"
 //  - entries (dotfiles included, no "." / "..") sorted by their lowercased
 //    names (ASCII lowercase, then byte order; Pi uses localeCompare, which
-//    differs only for non-ASCII names); directories (following symlinks) get
-//    a '/' suffix; entries that can't be stat'ed are skipped
+//    differs only for non-ASCII names: a documented divergence); directories
+//    (following symlinks) get a '/' suffix; entries that can't be stat'ed are skipped
 //  - at most `limit` entries; no entries → "(empty directory)", details null
 //  - output = entries joined with '\n', then t = truncate_head(output,
 //    {max_lines = INT64_MAX}); notices, joined with ". " inside one

@@ -21,7 +21,7 @@
 // the event belongs to, so a consumer can rebuild the message incrementally.
 // Unlike Pi, events don't carry a copy of the partial message (that would copy
 // the whole message on every delta); use StreamBuilder::message() or the
-// terminal event's message instead.
+// terminal event's message instead (a documented divergence).
 //
 // On `error` the open block (if any) gets no *_end event.
 
